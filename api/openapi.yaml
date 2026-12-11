@@ -190,7 +190,7 @@ components:
       properties:
         currency_pair:
           type: string
-          description: Currency pair in BASE/QUOTE format (default supported currencies: USD, EUR, MXN)
+          description: 'Currency pair in BASE/QUOTE format (default supported currencies: USD, EUR, MXN)'
           example: EUR/MXN
 
     QuoteUpdateResponse:
