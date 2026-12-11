@@ -45,24 +45,41 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/QuoteUpdateResponse'
+              example:
+                id: 0195a1b2-7c8d-7000-8000-000000000001
+                currency_pair: EUR/MXN
+                status: pending
+                created_at: '2026-12-12T00:00:00Z'
         '400':
           description: Invalid request body, malformed/unsupported currency pair, or invalid idempotency key
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: UNSUPPORTED_CURRENCY
+                  message: 'unsupported currency: GBP is not supported (allowed: EUR, MXN, USD)'
         '409':
           description: Idempotency-Key was already used for a different currency pair
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: IDEMPOTENCY_CONFLICT
+                  message: idempotency key reused with different request parameters
         '500':
           description: Internal server error
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: an unexpected error occurred
 
   /api/v1/quotes/updates/{id}:
     get:
@@ -85,24 +102,43 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/QuoteUpdateResponse'
+              example:
+                id: 0195a1b2-7c8d-7000-8000-000000000001
+                currency_pair: EUR/MXN
+                status: completed
+                price: '21.51700000'
+                updated_at: '2026-12-12T00:00:01Z'
+                created_at: '2026-12-12T00:00:00Z'
         '400':
           description: Invalid UUID format
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: INVALID_UPDATE_ID
+                  message: id must be a valid UUID
         '404':
           description: Quote update not found
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: NOT_FOUND
+                  message: requested quote was not found
         '500':
           description: Internal server error
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: an unexpected error occurred
 
   /api/v1/quotes/latest:
     get:
@@ -130,18 +166,30 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: MISSING_CURRENCY_PAIR
+                  message: "query parameter 'pair' is required (e.g., ?pair=EUR/MXN)"
         '404':
           description: No completed quote exists yet for this currency pair
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: NOT_FOUND
+                  message: requested quote was not found
         '500':
           description: Internal server error
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: INTERNAL_ERROR
+                  message: an unexpected error occurred
 
   /healthz:
     get:
@@ -180,6 +228,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: SERVICE_UNAVAILABLE
+                  message: database is not reachable
 
 components:
   schemas:
@@ -215,7 +267,7 @@ components:
         price:
           type: string
           description: Exact decimal exchange rate (present when status is completed)
-          example: '21.45230000'
+          example: '21.51700000'
         updated_at:
           type: string
           format: date-time
@@ -247,7 +299,7 @@ components:
         price:
           type: string
           description: Exact decimal exchange rate
-          example: '21.45230000'
+          example: '21.51700000'
         updated_at:
           type: string
           format: date-time
@@ -266,7 +318,5 @@ components:
           properties:
             code:
               type: string
-              example: UNSUPPORTED_CURRENCY
             message:
               type: string
-              example: 'unsupported currency: GBP is not supported (allowed: EUR, MXN, USD)'
