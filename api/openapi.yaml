@@ -1,0 +1,272 @@
+openapi: 3.0.3
+info:
+  title: Currency Rate Quote Service API
+  version: 1.0.0
+  description: |
+    Asynchronous currency exchange rate quote service backed by PostgreSQL and the Frankfurter API.
+
+    Clients request a quote update via `POST /api/v1/quotes/updates`, immediately receiving an update ID (`202 Accepted`),
+    while a background worker fetches and persists the latest rate asynchronously.
+servers:
+  - url: http://localhost:8080
+    description: Local development server
+tags:
+  - name: Quotes
+    description: Asynchronous currency quote updates and queries
+  - name: Health
+    description: Liveness and readiness probes
+paths:
+  /api/v1/quotes/updates:
+    post:
+      tags: [Quotes]
+      summary: Request an asynchronous quote update
+      description: |
+        Enqueues a background quote refresh for the specified currency pair and returns an update identifier immediately.
+        Supports client-supplied `Idempotency-Key` headers and configurable in-flight deduplication per currency pair.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: Optional idempotency token (max 128 chars). Retrying with the same key and pair returns the original update ID; reusing a key with a different pair returns 409 Conflict.
+          schema:
+            type: string
+            maxLength: 128
+            example: 550e8400-e29b-41d4-a716-446655440000
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateQuoteUpdateRequest'
+      responses:
+        '202':
+          description: Quote update accepted for asynchronous processing (or matched existing idempotent/in-flight update)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QuoteUpdateResponse'
+        '400':
+          description: Invalid request body, malformed/unsupported currency pair, or invalid idempotency key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: Idempotency-Key was already used for a different currency pair
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/v1/quotes/updates/{id}:
+    get:
+      tags: [Quotes]
+      summary: Get quote by update ID
+      description: Returns the current status, exact decimal price (once completed), and update timestamp for the specified update ID.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: UUID of the quote update returned by POST /api/v1/quotes/updates
+          schema:
+            type: string
+            format: uuid
+            example: 0195a1b2-7c8d-7000-8000-000000000001
+      responses:
+        '200':
+          description: Quote update details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QuoteUpdateResponse'
+        '400':
+          description: Invalid UUID format
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Quote update not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /api/v1/quotes/latest:
+    get:
+      tags: [Quotes]
+      summary: Get latest quote value for a currency pair
+      description: Returns the most recently completed price and update timestamp for the requested currency pair.
+      parameters:
+        - name: pair
+          in: query
+          required: true
+          description: Currency pair in BASE/QUOTE format (e.g., EUR/MXN)
+          schema:
+            type: string
+            example: EUR/MXN
+      responses:
+        '200':
+          description: Latest completed quote for the currency pair
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LatestQuoteResponse'
+        '400':
+          description: Missing, malformed, or unsupported currency pair
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: No completed quote exists yet for this currency pair
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /healthz:
+    get:
+      tags: [Health]
+      summary: Liveness probe
+      responses:
+        '200':
+          description: Service process is alive
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+
+  /readyz:
+    get:
+      tags: [Health]
+      summary: Readiness probe
+      responses:
+        '200':
+          description: Service and database connection are ready
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ready
+        '503':
+          description: Database is unreachable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+components:
+  schemas:
+    CreateQuoteUpdateRequest:
+      type: object
+      required:
+        - currency_pair
+      properties:
+        currency_pair:
+          type: string
+          description: Currency pair in BASE/QUOTE format (default supported currencies: USD, EUR, MXN)
+          example: EUR/MXN
+
+    QuoteUpdateResponse:
+      type: object
+      required:
+        - id
+        - currency_pair
+        - status
+        - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 0195a1b2-7c8d-7000-8000-000000000001
+        currency_pair:
+          type: string
+          example: EUR/MXN
+        status:
+          type: string
+          enum: [pending, processing, completed, failed]
+          example: completed
+        price:
+          type: string
+          description: Exact decimal exchange rate (present when status is completed)
+          example: '21.45230000'
+        updated_at:
+          type: string
+          format: date-time
+          description: UTC timestamp when the rate was fetched and persisted (present when status is completed)
+          example: '2026-12-12T00:00:01Z'
+        error:
+          type: string
+          description: Failure reason (present when status is failed)
+        created_at:
+          type: string
+          format: date-time
+          example: '2026-12-12T00:00:00Z'
+
+    LatestQuoteResponse:
+      type: object
+      required:
+        - id
+        - currency_pair
+        - price
+        - updated_at
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 0195a1b2-7c8d-7000-8000-000000000001
+        currency_pair:
+          type: string
+          example: EUR/MXN
+        price:
+          type: string
+          description: Exact decimal exchange rate
+          example: '21.45230000'
+        updated_at:
+          type: string
+          format: date-time
+          example: '2026-12-12T00:00:01Z'
+
+    ErrorResponse:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: object
+          required:
+            - code
+            - message
+          properties:
+            code:
+              type: string
+              example: UNSUPPORTED_CURRENCY
+            message:
+              type: string
+              example: 'unsupported currency: GBP is not supported (allowed: EUR, MXN, USD)'
