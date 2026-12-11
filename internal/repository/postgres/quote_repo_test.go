@@ -1,0 +1,205 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"os"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/shopspring/decimal"
+
+	"currency-rate-display/internal/domain"
+)
+
+func setupTestRepo(t *testing.T) (*QuoteRepository, *pgxpool.Pool) {
+	t.Helper()
+	if os.Getenv("INTEGRATION_TEST") != "1" {
+		t.Skip("set INTEGRATION_TEST=1 to run PostgreSQL integration tests")
+	}
+
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		dsn = os.Getenv("DATABASE_URL")
+	}
+	if dsn == "" {
+		dsn = "postgres://postgres:postgres@localhost:5432/quotes?sslmode=disable"
+	}
+
+	ctx := context.Background()
+	pool, err := NewPool(ctx, dsn, 10, 1)
+	if err != nil {
+		t.Fatalf("connect test postgres: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	if err := RunMigrations(ctx, pool); err != nil {
+		t.Fatalf("run migrations: %v", err)
+	}
+
+	if _, err := pool.Exec(ctx, `TRUNCATE TABLE latest_quotes, idempotency_keys, quote_updates CASCADE`); err != nil {
+		t.Fatalf("truncate tables: %v", err)
+	}
+
+	return NewQuoteRepository(pool), pool
+}
+
+func TestIntegrationIdempotencyKeyReplayAndConflict(t *testing.T) {
+	repo, _ := setupTestRepo(t)
+	ctx := context.Background()
+	pair := domain.CurrencyPair{Base: "EUR", Quote: "MXN"}
+
+	first, created, err := repo.EnqueueUpdate(ctx, pair, "idem-key-1", true)
+	if err != nil {
+		t.Fatalf("first EnqueueUpdate: %v", err)
+	}
+	if !created {
+		t.Fatalf("expected created=true on first enqueue")
+	}
+
+	// Complete the job and verify the idempotency key still replays the original update ID even after completion.
+	price := decimal.RequireFromString("21.45230000")
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if err := repo.CompleteUpdate(ctx, first.ID, pair.String(), price, now); err != nil {
+		t.Fatalf("CompleteUpdate: %v", err)
+	}
+
+	replay, created, err := repo.EnqueueUpdate(ctx, pair, "idem-key-1", true)
+	if err != nil {
+		t.Fatalf("replay EnqueueUpdate: %v", err)
+	}
+	if created {
+		t.Errorf("expected created=false on idempotency replay")
+	}
+	if replay.ID != first.ID || replay.Status != domain.StatusCompleted {
+		t.Errorf("replay = %+v, want ID=%v status=completed", replay, first.ID)
+	}
+
+	// Reusing the key with a different pair must return ErrIdempotencyConflict.
+	otherPair := domain.CurrencyPair{Base: "USD", Quote: "MXN"}
+	if _, _, err := repo.EnqueueUpdate(ctx, otherPair, "idem-key-1", true); !errors.Is(err, domain.ErrIdempotencyConflict) {
+		t.Errorf("expected ErrIdempotencyConflict, got %v", err)
+	}
+}
+
+func TestIntegrationConcurrentIdempotencyKeyRace(t *testing.T) {
+	repo, pool := setupTestRepo(t)
+	ctx := context.Background()
+	pair := domain.CurrencyPair{Base: "USD", Quote: "EUR"}
+
+	const workers = 10
+	ids := make([]uuid.UUID, workers)
+	errs := make([]error, workers)
+
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		i := i
+		go func() {
+			defer wg.Done()
+			// Disable in-flight dedup to specifically exercise the idempotency_keys primary-key race path.
+			u, _, err := repo.EnqueueUpdate(ctx, pair, "race-key-1", false)
+			ids[i] = u.ID
+			errs[i] = err
+		}()
+	}
+	wg.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("goroutine %d failed: %v", i, err)
+		}
+		if ids[i] != ids[0] {
+			t.Errorf("goroutine %d got id %v, want %v", i, ids[i], ids[0])
+		}
+	}
+
+	var count int
+	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM quote_updates`).Scan(&count); err != nil {
+		t.Fatalf("count quote_updates: %v", err)
+	}
+	if count != 1 {
+		t.Errorf("quote_updates count = %d, want 1", count)
+	}
+}
+
+func TestIntegrationInFlightDedupToggle(t *testing.T) {
+	repo, _ := setupTestRepo(t)
+	ctx := context.Background()
+	pair := domain.CurrencyPair{Base: "EUR", Quote: "MXN"}
+
+	// With dedup enabled: concurrent/repeated unkeyed requests share one in-flight job.
+	u1, created1, err := repo.EnqueueUpdate(ctx, pair, "", true)
+	if err != nil || !created1 {
+		t.Fatalf("u1 failed: created=%v err=%v", created1, err)
+	}
+	u2, created2, err := repo.EnqueueUpdate(ctx, pair, "separate-key", true)
+	if err != nil {
+		t.Fatalf("u2 failed: %v", err)
+	}
+	if created2 || u2.ID != u1.ID {
+		t.Errorf("expected dedup to reuse %v (created=false), got %v (created=%v)", u1.ID, u2.ID, created2)
+	}
+
+	// With dedup disabled: an unkeyed request creates a distinct update job even while u1 is pending.
+	u3, created3, err := repo.EnqueueUpdate(ctx, pair, "", false)
+	if err != nil {
+		t.Fatalf("u3 failed: %v", err)
+	}
+	if !created3 || u3.ID == u1.ID {
+		t.Errorf("expected new job when dedup=false, got id=%v created=%v", u3.ID, created3)
+	}
+}
+
+func TestIntegrationSkipLockedAndMonotonicLatest(t *testing.T) {
+	repo, _ := setupTestRepo(t)
+	ctx := context.Background()
+	pair := domain.CurrencyPair{Base: "USD", Quote: "MXN"}
+
+	j1, _, err := repo.EnqueueUpdate(ctx, pair, "", false)
+	if err != nil {
+		t.Fatalf("enqueue j1: %v", err)
+	}
+	j2, _, err := repo.EnqueueUpdate(ctx, pair, "", false)
+	if err != nil {
+		t.Fatalf("enqueue j2: %v", err)
+	}
+
+	c1, err := repo.ClaimNextPending(ctx, 30*time.Second)
+	if err != nil || c1 == nil {
+		t.Fatalf("claim c1: job=%v err=%v", c1, err)
+	}
+	c2, err := repo.ClaimNextPending(ctx, 30*time.Second)
+	if err != nil || c2 == nil {
+		t.Fatalf("claim c2: job=%v err=%v", c2, err)
+	}
+	if c1.ID == c2.ID {
+		t.Fatalf("expected distinct jobs claimed, both got %v", c1.ID)
+	}
+	c3, err := repo.ClaimNextPending(ctx, 30*time.Second)
+	if err != nil || c3 != nil {
+		t.Fatalf("expected nil on empty queue, got job=%v err=%v", c3, err)
+	}
+
+	// Complete j2 with a newer timestamp first, then j1 with an older timestamp; latest must keep j2.
+	newerTime := time.Now().UTC().Truncate(time.Microsecond)
+	olderTime := newerTime.Add(-5 * time.Second)
+
+	if err := repo.CompleteUpdate(ctx, j2.ID, pair.String(), decimal.RequireFromString("20.50000000"), newerTime); err != nil {
+		t.Fatalf("complete j2: %v", err)
+	}
+	if err := repo.CompleteUpdate(ctx, j1.ID, pair.String(), decimal.RequireFromString("19.99000000"), olderTime); err != nil {
+		t.Fatalf("complete j1: %v", err)
+	}
+
+	latest, err := repo.GetLatestByPair(ctx, pair.String())
+	if err != nil {
+		t.Fatalf("GetLatestByPair: %v", err)
+	}
+	if latest.UpdateID != j2.ID || !latest.Price.Equal(decimal.RequireFromString("20.5")) {
+		t.Errorf("latest = %+v, want update_id=%v price=20.5", latest, j2.ID)
+	}
+}
