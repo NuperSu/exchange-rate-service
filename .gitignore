@@ -1,0 +1,16 @@
+# Binaries
+/bin/
+*.exe
+*.out
+coverage.out
+
+# Environment files
+.env
+
+# IDE & OS
+.idea/
+.vscode/
+.DS_Store
+
+# Assignment PDF (do not commit binary brief if not desired)
+*.pdf

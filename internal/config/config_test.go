@@ -1,0 +1,93 @@
+package config
+
+import (
+	"testing"
+	"time"
+)
+
+func TestLoadDefaults(t *testing.T) {
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() unexpected error: %v", err)
+	}
+
+	if cfg.HTTPAddr != ":8080" {
+		t.Errorf("HTTPAddr = %q, want :8080", cfg.HTTPAddr)
+	}
+	if cfg.WorkerCount != 1 {
+		t.Errorf("WorkerCount = %d, want 1", cfg.WorkerCount)
+	}
+	if !cfg.InFlightDedupEnabled {
+		t.Errorf("InFlightDedupEnabled = false, want true")
+	}
+	if cfg.FrankfurterBaseURL != "https://api.frankfurter.dev" {
+		t.Errorf("FrankfurterBaseURL = %q, want https://api.frankfurter.dev", cfg.FrankfurterBaseURL)
+	}
+	if len(cfg.SupportedCurrencies) != 3 {
+		t.Errorf("SupportedCurrencies = %v, want 3 currencies", cfg.SupportedCurrencies)
+	}
+}
+
+func TestLoadCustomEnv(t *testing.T) {
+	t.Setenv("HTTP_ADDR", ":9090")
+	t.Setenv("WORKER_COUNT", "4")
+	t.Setenv("INFLIGHT_DEDUP_ENABLED", "false")
+	t.Setenv("SUPPORTED_CURRENCIES", "usd, eur, mxn, gbp, USD")
+	t.Setenv("WORKER_POLL_INTERVAL", "500ms")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load() unexpected error: %v", err)
+	}
+
+	if cfg.HTTPAddr != ":9090" {
+		t.Errorf("HTTPAddr = %q, want :9090", cfg.HTTPAddr)
+	}
+	if cfg.WorkerCount != 4 {
+		t.Errorf("WorkerCount = %d, want 4", cfg.WorkerCount)
+	}
+	if cfg.InFlightDedupEnabled {
+		t.Errorf("InFlightDedupEnabled = true, want false")
+	}
+	if cfg.WorkerPollInterval != 500*time.Millisecond {
+		t.Errorf("WorkerPollInterval = %v, want 500ms", cfg.WorkerPollInterval)
+	}
+	if len(cfg.SupportedCurrencies) != 4 {
+		t.Errorf("SupportedCurrencies = %v, want 4 deduplicated currencies", cfg.SupportedCurrencies)
+	}
+}
+
+func TestValidateErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		env  map[string]string
+	}{
+		{
+			name: "zero workers",
+			env:  map[string]string{"WORKER_COUNT": "0"},
+		},
+		{
+			name: "single currency",
+			env:  map[string]string{"SUPPORTED_CURRENCIES": "USD"},
+		},
+		{
+			name: "invalid currency code",
+			env:  map[string]string{"SUPPORTED_CURRENCIES": "USD,123"},
+		},
+		{
+			name: "invalid db min conns",
+			env:  map[string]string{"DB_MAX_CONNS": "2", "DB_MIN_CONNS": "5"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			if _, err := Load(); err == nil {
+				t.Errorf("Load() expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+}
