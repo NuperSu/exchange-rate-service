@@ -30,7 +30,7 @@ func TestIntegrationStaleLeaseCannotWrite(t *testing.T) {
 		t.Fatalf("reclaim: %v %v", second, err)
 	}
 	now := time.Now().UTC()
-	price := decimal.RequireFromString("1.234567891234")
+	price := decimal.RequireFromString("0.00005441700")
 	for _, terminal := range []bool{false, true} {
 		if terminal {
 			if err = repo.CompleteUpdate(ctx, job.ID, second.Attempts, pair.String(), price, now); err != nil {
@@ -51,7 +51,7 @@ func TestIntegrationStaleLeaseCannotWrite(t *testing.T) {
 		}
 	}
 	latest, err := repo.GetLatestByPair(ctx, pair.String())
-	if err != nil || !latest.Price.Equal(price) {
+	if err != nil || domain.FormatPrice(latest.Price) != "0.00005441700" {
 		t.Fatalf("latest=%+v err=%v", latest, err)
 	}
 	current, err := repo.GetUpdateByID(ctx, job.ID)
@@ -77,7 +77,7 @@ func TestIntegrationClaimSkipsLockedRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(context.Background())
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	if _, err = tx.Exec(ctx, `SELECT id FROM quote_updates WHERE id=$1 FOR UPDATE`, first.ID); err != nil {
 		t.Fatal(err)
 	}

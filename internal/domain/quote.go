@@ -40,3 +40,8 @@ type LatestQuote struct {
 	Price        decimal.Decimal
 	UpdatedAt    time.Time
 }
+
+// FormatPrice keeps the provider's fractional digits, including trailing zeros.
+func FormatPrice(price decimal.Decimal) string {
+	return price.StringFixed(max(0, -price.Exponent()))
+}

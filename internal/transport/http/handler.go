@@ -143,7 +143,7 @@ func (h *Handler) GetLatestQuote(w http.ResponseWriter, r *http.Request) {
 	h.writeJSON(w, http.StatusOK, latestQuoteResponse{
 		ID:           latest.UpdateID.String(),
 		CurrencyPair: latest.CurrencyPair,
-		Price:        latest.Price.String(),
+		Price:        domain.FormatPrice(latest.Price),
 		UpdatedAt:    latest.UpdatedAt.UTC().Format(time.RFC3339),
 	})
 }
@@ -268,7 +268,7 @@ func toQuoteUpdateResponse(u domain.QuoteUpdate) quoteUpdateResponse {
 		CreatedAt:    u.CreatedAt.UTC().Format(time.RFC3339),
 	}
 	if u.Price != nil {
-		p := u.Price.String()
+		p := domain.FormatPrice(*u.Price)
 		resp.Price = &p
 	}
 	if u.UpdatedAt != nil {

@@ -235,7 +235,7 @@ func (r *QuoteRepository) CompleteUpdate(
 		    locked_until = NULL
 		WHERE id = $1 AND status = 'processing' AND attempts = $4
 	`
-	priceText := price.StringFixed(max(0, -price.Exponent()))
+	priceText := domain.FormatPrice(price)
 	tag, err := tx.Exec(ctx, updateJobSQL, id, priceText, updatedAt.UTC(), attempt)
 	if err != nil {
 		return fmt.Errorf("update quote job completed: %w", err)

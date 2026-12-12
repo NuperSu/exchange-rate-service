@@ -173,7 +173,7 @@ func TestCreateQuoteUpdateBodyLimit(t *testing.T) {
 
 func TestGetQuoteByID(t *testing.T) {
 	now := time.Date(2026, 12, 12, 0, 0, 1, 0, time.UTC)
-	price := decimal.RequireFromString("21.4523")
+	price := decimal.RequireFromString("21.452300")
 	updateID := uuid.New()
 
 	svc := &stubQuoteService{
@@ -205,8 +205,8 @@ func TestGetQuoteByID(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("decode response: %v", err)
 		}
-		if resp.Price == nil || *resp.Price != "21.4523" {
-			t.Errorf("price = %v, want 21.4523", resp.Price)
+		if resp.Price == nil || *resp.Price != "21.452300" {
+			t.Errorf("price = %v, want 21.452300", resp.Price)
 		}
 		if resp.UpdatedAt == nil || *resp.UpdatedAt != "2026-12-12T00:00:01Z" {
 			t.Errorf("updated_at = %v, want 2026-12-12T00:00:01Z", resp.UpdatedAt)
@@ -256,7 +256,7 @@ func TestGetLatestQuote(t *testing.T) {
 				return domain.LatestQuote{
 					UpdateID:     updateID,
 					CurrencyPair: "EUR/MXN",
-					Price:        decimal.RequireFromString("21.45"),
+					Price:        decimal.RequireFromString("0.0000544170"),
 					UpdatedAt:    now,
 				}, nil
 			}
@@ -277,7 +277,7 @@ func TestGetLatestQuote(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("decode response: %v", err)
 		}
-		if resp.Price != "21.45" || resp.ID != updateID.String() {
+		if resp.Price != "0.0000544170" || resp.ID != updateID.String() {
 			t.Errorf("unexpected response: %+v", resp)
 		}
 	})
