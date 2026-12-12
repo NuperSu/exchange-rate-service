@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/shopspring/decimal"
+
+	"exchange-rate-service/internal/domain"
 )
 
 const maxResponseBytes = 1 << 20 // 1 MiB
@@ -32,16 +34,14 @@ func NewFrankfurterClient(baseURL string, timeout time.Duration) *FrankfurterCli
 }
 
 type frankfurterRateResponse struct {
-	Date  string      `json:"date"`
 	Base  string      `json:"base"`
 	Quote string      `json:"quote"`
 	Rate  json.Number `json:"rate"`
 }
 
 // GetRate queries GET /v2/rate/{base}/{quote} and parses the exact decimal rate without float64 precision loss.
-func (c *FrankfurterClient) GetRate(ctx context.Context, base, quote string) (decimal.Decimal, error) {
-	base = strings.ToUpper(strings.TrimSpace(base))
-	quote = strings.ToUpper(strings.TrimSpace(quote))
+func (c *FrankfurterClient) GetRate(ctx context.Context, pair domain.CurrencyPair) (decimal.Decimal, error) {
+	base, quote := pair.Base, pair.Quote
 
 	endpoint := fmt.Sprintf(
 		"%s/v2/rate/%s/%s",
@@ -98,18 +98,18 @@ func (c *FrankfurterClient) GetRate(ctx context.Context, base, quote string) (de
 		return decimal.Zero, &Error{Message: "decode response json", Err: err}
 	}
 
-	if payload.Base != "" && !strings.EqualFold(payload.Base, base) {
+	if payload.Base != base {
 		return decimal.Zero, &Error{
 			Message: fmt.Sprintf("unexpected base currency %q (want %q)", payload.Base, base),
 		}
 	}
-	if payload.Quote != "" && !strings.EqualFold(payload.Quote, quote) {
+	if payload.Quote != quote {
 		return decimal.Zero, &Error{
 			Message: fmt.Sprintf("unexpected quote currency %q (want %q)", payload.Quote, quote),
 		}
 	}
 
-	rateStr := strings.TrimSpace(payload.Rate.String())
+	rateStr := payload.Rate.String()
 	if rateStr == "" {
 		return decimal.Zero, &Error{
 			Message: "missing rate field in response",

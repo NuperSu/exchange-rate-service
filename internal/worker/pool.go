@@ -48,21 +48,6 @@ type Pool struct {
 
 // NewPool creates a configured background worker pool.
 func NewPool(store JobStore, rateProvider provider.RateProvider, logger *slog.Logger, cfg Config) *Pool {
-	if cfg.WorkerCount < 1 {
-		cfg.WorkerCount = 1
-	}
-	if cfg.PollInterval <= 0 {
-		cfg.PollInterval = 2 * time.Second
-	}
-	if cfg.LeaseDuration <= 0 {
-		cfg.LeaseDuration = 30 * time.Second
-	}
-	if cfg.MaxAttempts < 1 {
-		cfg.MaxAttempts = 3
-	}
-	if cfg.RetryBaseDelay <= 0 {
-		cfg.RetryBaseDelay = 2 * time.Second
-	}
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -162,40 +147,41 @@ func (p *Pool) processJob(ctx context.Context, workerID int, job domain.QuoteUpd
 		slog.Int("attempt", job.Attempts),
 	)
 
-	// A reclaimed lease still consumes its original attempt budget.
-	if job.Attempts > p.cfg.MaxAttempts {
-		p.persistFailure(ctx, log, job, false, "maximum attempts exhausted")
-		return
+	// Reclaiming an exhausted attempt only needs a terminal write.
+	var rate decimal.Decimal
+	var err error
+	if job.Attempts <= p.cfg.MaxAttempts {
+		rate, err = p.provider.GetRate(ctx, job.CurrencyPair)
 	}
-	rate, err := p.provider.GetRate(ctx, job.CurrencyPair.Base, job.CurrencyPair.Quote)
-	if err == nil {
-		persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), PersistShutdownTimeout)
-		persistErr := p.store.CompleteUpdate(persistCtx, job.ID, job.Attempts, job.CurrencyPair, rate, p.now().UTC())
-		cancel()
-		if persistErr == nil {
+
+	// A completion and its fallback write share one budget, including during shutdown.
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), PersistShutdownTimeout)
+	defer cancel()
+
+	var retry bool
+	var message string
+	switch {
+	case job.Attempts > p.cfg.MaxAttempts:
+		message = "maximum attempts exhausted"
+	case err != nil:
+		log.Warn("provider request failed", slog.Any("error", err))
+		retry, message = provider.IsTemporary(err), "rate provider request failed"
+		if ctx.Err() != nil {
+			retry, message = true, "worker shutting down"
+		}
+	default:
+		err = p.store.CompleteUpdate(persistCtx, job.ID, job.Attempts, job.CurrencyPair, rate, p.now().UTC())
+		if err == nil {
 			log.Info("quote update completed", slog.String("price", domain.FormatPrice(rate)))
 			return
 		}
-		if errors.Is(persistErr, domain.ErrLeaseLost) {
+		if errors.Is(err, domain.ErrLeaseLost) {
 			return
 		}
-		log.Error("failed to persist completed quote update", slog.Any("error", persistErr))
-		p.persistFailure(ctx, log, job, true, "could not persist quote update")
-		return
+		log.Error("failed to persist completed quote update", slog.Any("error", err))
+		retry, message = true, "could not persist quote update"
 	}
-	log.Warn("provider request failed", slog.Any("error", err))
-	if ctx.Err() != nil {
-		p.persistFailure(ctx, log, job, true, "worker shutting down")
-		return
-	}
-	p.persistFailure(ctx, log, job, provider.IsTemporary(err), "rate provider request failed")
-}
 
-// Persist only service-owned messages; provider errors can contain private response data.
-func (p *Pool) persistFailure(ctx context.Context, log *slog.Logger, job domain.QuoteUpdate, retry bool, message string) {
-	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), PersistShutdownTimeout)
-	defer cancel()
-	var err error
 	if retry && job.Attempts < p.cfg.MaxAttempts {
 		next := p.now().UTC()
 		if ctx.Err() == nil {

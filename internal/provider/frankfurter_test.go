@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/shopspring/decimal"
+
+	"exchange-rate-service/internal/domain"
 )
 
 func TestFrankfurterClientGetRate(t *testing.T) {
@@ -77,6 +79,30 @@ func TestFrankfurterClientGetRate(t *testing.T) {
 			wantTemporary: false,
 		},
 		{
+			name:          "missing base currency is permanent",
+			statusCode:    http.StatusOK,
+			body:          `{"quote":"MXN","rate":20.1}`,
+			timeout:       2 * time.Second,
+			wantErr:       true,
+			wantTemporary: false,
+		},
+		{
+			name:          "missing quote currency is permanent",
+			statusCode:    http.StatusOK,
+			body:          `{"base":"EUR","rate":20.1}`,
+			timeout:       2 * time.Second,
+			wantErr:       true,
+			wantTemporary: false,
+		},
+		{
+			name:          "mismatched quote currency is permanent",
+			statusCode:    http.StatusOK,
+			body:          `{"base":"EUR","quote":"USD","rate":20.1}`,
+			timeout:       2 * time.Second,
+			wantErr:       true,
+			wantTemporary: false,
+		},
+		{
 			name:          "client timeout is temporary",
 			statusCode:    http.StatusOK,
 			body:          `{"date":"2026-12-10","base":"EUR","quote":"MXN","rate":21.45}`,
@@ -102,7 +128,7 @@ func TestFrankfurterClientGetRate(t *testing.T) {
 			defer srv.Close()
 
 			client := NewFrankfurterClient(srv.URL, tc.timeout)
-			rate, err := client.GetRate(context.Background(), "eur", "mxn")
+			rate, err := client.GetRate(context.Background(), domain.CurrencyPair{Base: "EUR", Quote: "MXN"})
 
 			if tc.wantErr {
 				if err == nil {
@@ -135,7 +161,7 @@ func TestInterruptedResponseIsTemporary(t *testing.T) {
 				<-r.Context().Done()
 			}
 		}))
-		_, err := NewFrankfurterClient(srv.URL, 250*time.Millisecond).GetRate(context.Background(), "EUR", "USD")
+		_, err := NewFrankfurterClient(srv.URL, 250*time.Millisecond).GetRate(context.Background(), domain.CurrencyPair{Base: "EUR", Quote: "USD"})
 		srv.Close()
 		if !IsTemporary(err) {
 			t.Fatalf("stall=%v: expected temporary error, got %v", stall, err)
@@ -146,9 +172,9 @@ func TestInterruptedResponseIsTemporary(t *testing.T) {
 func TestRateScaleAndRange(t *testing.T) {
 	for _, raw := range []string{"0.00005441700", "1e-16384", "1e131072"} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			_, _ = w.Write([]byte(`{"rate":` + raw + `}`))
+			_, _ = w.Write([]byte(`{"base":"IDR","quote":"USD","rate":` + raw + `}`))
 		}))
-		rate, err := NewFrankfurterClient(srv.URL, time.Second).GetRate(context.Background(), "IDR", "USD")
+		rate, err := NewFrankfurterClient(srv.URL, time.Second).GetRate(context.Background(), domain.CurrencyPair{Base: "IDR", Quote: "USD"})
 		srv.Close()
 		if raw == "0.00005441700" {
 			if err != nil || rate.Exponent() != -11 || rate.String() != "0.000054417" {

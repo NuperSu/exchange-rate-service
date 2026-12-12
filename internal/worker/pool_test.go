@@ -20,8 +20,14 @@ type stubProvider struct {
 	fn func(ctx context.Context, base, quote string) (decimal.Decimal, error)
 }
 
-func (s *stubProvider) GetRate(ctx context.Context, base, quote string) (decimal.Decimal, error) {
-	return s.fn(ctx, base, quote)
+func (s *stubProvider) GetRate(ctx context.Context, pair domain.CurrencyPair) (decimal.Decimal, error) {
+	return s.fn(ctx, pair.Base, pair.Quote)
+}
+
+func (m *memJobStore) enqueue(job domain.QuoteUpdate) {
+	m.mu.Lock()
+	m.queue = append(m.queue, job)
+	m.mu.Unlock()
 }
 
 type memJobStore struct {
@@ -33,6 +39,7 @@ type memJobStore struct {
 	completeDone chan uuid.UUID
 	retryDone    chan uuid.UUID
 	failDone     chan uuid.UUID
+	emptyClaims  chan struct{}
 }
 
 func newMemJobStore(jobs ...domain.QuoteUpdate) *memJobStore {
@@ -44,6 +51,7 @@ func newMemJobStore(jobs ...domain.QuoteUpdate) *memJobStore {
 		completeDone: make(chan uuid.UUID, 16),
 		retryDone:    make(chan uuid.UUID, 16),
 		failDone:     make(chan uuid.UUID, 16),
+		emptyClaims:  make(chan struct{}, 16),
 	}
 }
 
@@ -51,6 +59,10 @@ func (m *memJobStore) ClaimNextPending(_ context.Context, _ time.Duration) (*dom
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if len(m.queue) == 0 {
+		select {
+		case m.emptyClaims <- struct{}{}:
+		default:
+		}
 		return nil, nil
 	}
 	job := m.queue[0]
@@ -88,13 +100,18 @@ func discardLogger() *slog.Logger {
 	return slog.New(slog.DiscardHandler)
 }
 
+func testConfig() Config {
+	return Config{WorkerCount: 1, PollInterval: time.Hour, LeaseDuration: 30 * time.Second, MaxAttempts: 3, RetryBaseDelay: time.Second}
+}
+
 func TestPoolCompletesJobOnNotify(t *testing.T) {
 	jobID := uuid.New()
-	store := newMemJobStore(domain.QuoteUpdate{
+	store := newMemJobStore()
+	job := domain.QuoteUpdate{
 		ID:           jobID,
 		CurrencyPair: domain.CurrencyPair{Base: "EUR", Quote: "MXN"},
 		Status:       domain.StatusPending,
-	})
+	}
 	wantRate := decimal.RequireFromString("21.4523")
 	prov := &stubProvider{
 		fn: func(_ context.Context, base, quote string) (decimal.Decimal, error) {
@@ -115,6 +132,12 @@ func TestPoolCompletesJobOnNotify(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	pool.Start(ctx)
+	select {
+	case <-store.emptyClaims:
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker did not finish startup drain")
+	}
+	store.enqueue(job)
 	pool.Notify()
 
 	select {
@@ -235,11 +258,23 @@ func TestPoolFailsPermanentlyOnNonTemporaryErrorOrExhaustedAttempts(t *testing.T
 
 type failingCompletionStore struct {
 	*memJobStore
-	completionErr error
+	completionErr      error
+	completionDeadline time.Time
+	retryDeadline      time.Time
 }
 
-func (s *failingCompletionStore) CompleteUpdate(_ context.Context, _ uuid.UUID, _ int, _ domain.CurrencyPair, _ decimal.Decimal, _ time.Time) error {
+func (s *failingCompletionStore) CompleteUpdate(ctx context.Context, _ uuid.UUID, _ int, _ domain.CurrencyPair, _ decimal.Decimal, _ time.Time) error {
+	if deadline, ok := ctx.Deadline(); ok {
+		s.completionDeadline = deadline
+	}
 	return s.completionErr
+}
+
+func (s *failingCompletionStore) ScheduleRetry(ctx context.Context, id uuid.UUID, attempt int, next time.Time, message string) error {
+	if deadline, ok := ctx.Deadline(); ok {
+		s.retryDeadline = deadline
+	}
+	return s.memJobStore.ScheduleRetry(ctx, id, attempt, next, message)
 }
 
 func TestPersistenceFailureUsesAttemptBudget(t *testing.T) {
@@ -252,7 +287,7 @@ func TestPersistenceFailureUsesAttemptBudget(t *testing.T) {
 				calls++
 				return decimal.NewFromInt(1), nil
 			}}
-			pool := NewPool(store, prov, discardLogger(), Config{MaxAttempts: 3})
+			pool := NewPool(store, prov, discardLogger(), testConfig())
 			pool.processJob(context.Background(), 1, domain.QuoteUpdate{ID: id, Attempts: attempt})
 			if attempt > 3 && calls != 0 {
 				t.Fatal("provider called after exhausted reclaim")
@@ -268,6 +303,17 @@ func TestPersistenceFailureUsesAttemptBudget(t *testing.T) {
 	}
 }
 
+func TestCompletionFallbackSharesPersistenceDeadline(t *testing.T) {
+	store := &failingCompletionStore{memJobStore: newMemJobStore(), completionErr: errors.New("database unavailable")}
+	pool := NewPool(store, &stubProvider{fn: func(context.Context, string, string) (decimal.Decimal, error) {
+		return decimal.NewFromInt(1), nil
+	}}, discardLogger(), testConfig())
+	pool.processJob(context.Background(), 1, domain.QuoteUpdate{ID: uuid.New(), Attempts: 1})
+	if store.completionDeadline.IsZero() || !store.completionDeadline.Equal(store.retryDeadline) {
+		t.Fatalf("completion deadline %v differs from fallback retry deadline %v", store.completionDeadline, store.retryDeadline)
+	}
+}
+
 func TestShutdownAndPrivateFailureMessages(t *testing.T) {
 	for _, attempt := range []int{1, 3} {
 		store := newMemJobStore()
@@ -276,7 +322,7 @@ func TestShutdownAndPrivateFailureMessages(t *testing.T) {
 			cancel()
 			return decimal.Zero, errors.New("secret provider response")
 		}}
-		pool := NewPool(store, prov, discardLogger(), Config{MaxAttempts: 3})
+		pool := NewPool(store, prov, discardLogger(), testConfig())
 		id := uuid.New()
 		pool.processJob(ctx, 1, domain.QuoteUpdate{ID: id, Attempts: attempt})
 		if attempt < 3 {
@@ -290,7 +336,7 @@ func TestShutdownAndPrivateFailureMessages(t *testing.T) {
 	store := newMemJobStore()
 	pool := NewPool(store, &stubProvider{fn: func(context.Context, string, string) (decimal.Decimal, error) {
 		return decimal.Zero, errors.New("private response")
-	}}, discardLogger(), Config{MaxAttempts: 3})
+	}}, discardLogger(), testConfig())
 	id := uuid.New()
 	pool.processJob(context.Background(), 1, domain.QuoteUpdate{ID: id, Attempts: 1})
 	if got := store.failed[id]; got != "rate provider request failed" {
@@ -300,7 +346,7 @@ func TestShutdownAndPrivateFailureMessages(t *testing.T) {
 
 func TestLostLeaseCompletionDoesNotRetry(t *testing.T) {
 	store := &failingCompletionStore{memJobStore: newMemJobStore(), completionErr: domain.ErrLeaseLost}
-	pool := NewPool(store, &stubProvider{fn: func(context.Context, string, string) (decimal.Decimal, error) { return decimal.NewFromInt(1), nil }}, discardLogger(), Config{MaxAttempts: 3})
+	pool := NewPool(store, &stubProvider{fn: func(context.Context, string, string) (decimal.Decimal, error) { return decimal.NewFromInt(1), nil }}, discardLogger(), testConfig())
 	pool.processJob(context.Background(), 1, domain.QuoteUpdate{ID: uuid.New(), Attempts: 1})
 	if len(store.failed)+len(store.retried) != 0 {
 		t.Fatal("lost lease triggered another write")
