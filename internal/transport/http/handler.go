@@ -142,7 +142,7 @@ func (h *Handler) GetLatestQuote(w http.ResponseWriter, r *http.Request) {
 
 	h.writeJSON(w, http.StatusOK, latestQuoteResponse{
 		ID:           latest.UpdateID.String(),
-		CurrencyPair: latest.CurrencyPair,
+		CurrencyPair: latest.CurrencyPair.String(),
 		Price:        domain.FormatPrice(latest.Price),
 		UpdatedAt:    latest.UpdatedAt.UTC().Format(time.RFC3339),
 	})
@@ -266,7 +266,7 @@ func isMaxBytesError(err error) bool {
 func toQuoteUpdateResponse(u domain.QuoteUpdate) quoteUpdateResponse {
 	resp := quoteUpdateResponse{
 		ID:           u.ID.String(),
-		CurrencyPair: u.CurrencyPair,
+		CurrencyPair: u.CurrencyPair.String(),
 		Status:       string(u.Status),
 		CreatedAt:    u.CreatedAt.UTC().Format(time.RFC3339),
 	}

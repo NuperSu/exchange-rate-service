@@ -77,32 +77,42 @@ func (v *CurrencyValidator) Supported() []string {
 	return out
 }
 
-// Parse validates and normalizes a raw pair string like "eur/mxn" into "EUR/MXN".
-func (v *CurrencyValidator) Parse(raw string) (CurrencyPair, error) {
+// ParseCurrencyPair validates syntax and normalizes a raw pair string like "eur/mxn" into "EUR/MXN"
+// without checking an allowlist.
+func ParseCurrencyPair(raw string) (CurrencyPair, error) {
 	trimmed := strings.TrimSpace(raw)
 	parts := strings.Split(trimmed, "/")
 	if len(parts) != 2 {
 		return CurrencyPair{}, fmt.Errorf("%w: expected BASE/QUOTE format (e.g., EUR/MXN)", ErrInvalidCurrencyPair)
 	}
 
-	base := strings.ToUpper(strings.TrimSpace(parts[0]))
-	quote := strings.ToUpper(strings.TrimSpace(parts[1]))
-
-	if !isAlpha3(base) || !isAlpha3(quote) {
+	base, baseOK := NormalizeCurrencyCode(parts[0])
+	quote, quoteOK := NormalizeCurrencyCode(parts[1])
+	if !baseOK || !quoteOK {
 		return CurrencyPair{}, fmt.Errorf("%w: currency codes must be 3 ASCII letters", ErrInvalidCurrencyPair)
 	}
 	if base == quote {
 		return CurrencyPair{}, fmt.Errorf("%w: base and quote currencies must differ", ErrInvalidCurrencyPair)
 	}
 
-	if _, ok := v.supported[base]; !ok {
-		return CurrencyPair{}, fmt.Errorf("%w: %s is not supported (allowed: %s)", ErrUnsupportedCurrency, base, strings.Join(v.supportedList, ", "))
-	}
-	if _, ok := v.supported[quote]; !ok {
-		return CurrencyPair{}, fmt.Errorf("%w: %s is not supported (allowed: %s)", ErrUnsupportedCurrency, quote, strings.Join(v.supportedList, ", "))
+	return CurrencyPair{Base: base, Quote: quote}, nil
+}
+
+// Parse validates and normalizes a raw pair string like "eur/mxn" into "EUR/MXN" against the allowlist.
+func (v *CurrencyValidator) Parse(raw string) (CurrencyPair, error) {
+	pair, err := ParseCurrencyPair(raw)
+	if err != nil {
+		return CurrencyPair{}, err
 	}
 
-	return CurrencyPair{Base: base, Quote: quote}, nil
+	if _, ok := v.supported[pair.Base]; !ok {
+		return CurrencyPair{}, fmt.Errorf("%w: %s is not supported (allowed: %s)", ErrUnsupportedCurrency, pair.Base, strings.Join(v.supportedList, ", "))
+	}
+	if _, ok := v.supported[pair.Quote]; !ok {
+		return CurrencyPair{}, fmt.Errorf("%w: %s is not supported (allowed: %s)", ErrUnsupportedCurrency, pair.Quote, strings.Join(v.supportedList, ", "))
+	}
+
+	return pair, nil
 }
 
 func isAlpha3(code string) bool {

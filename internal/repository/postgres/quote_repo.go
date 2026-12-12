@@ -15,7 +15,7 @@ import (
 )
 
 const quoteUpdateColumns = `
-	id, currency_pair, base_currency, quote_currency, status,
+	id, currency_pair, status,
 	price::text, updated_at, error_message, attempts, next_attempt_at, locked_until, created_at`
 
 // QuoteRepository provides PostgreSQL persistence for quote updates, idempotency keys, and latest quotes.
@@ -48,7 +48,7 @@ func (r *QuoteRepository) EnqueueUpdate(
 
 	// Fast path: check existing idempotency key before opening a write transaction.
 	if idempotencyKey != "" {
-		existing, found, err := r.findByIdempotencyKey(ctx, r.pool, idempotencyKey, pairStr)
+		existing, found, err := r.findByIdempotencyKey(ctx, r.pool, idempotencyKey, pair)
 		if err != nil {
 			return domain.QuoteUpdate{}, false, err
 		}
@@ -92,10 +92,10 @@ func (r *QuoteRepository) EnqueueUpdate(
 		}
 
 		const insertUpdateSQL = `
-			INSERT INTO quote_updates (id, currency_pair, base_currency, quote_currency, status)
-			VALUES ($1, $2, $3, $4, 'pending')
+			INSERT INTO quote_updates (id, currency_pair, status)
+			VALUES ($1, $2, 'pending')
 			RETURNING ` + quoteUpdateColumns
-		target, err = scanQuoteUpdate(tx.QueryRow(ctx, insertUpdateSQL, id, pairStr, pair.Base, pair.Quote))
+		target, err = scanQuoteUpdate(tx.QueryRow(ctx, insertUpdateSQL, id, pairStr))
 		if err != nil {
 			return domain.QuoteUpdate{}, false, fmt.Errorf("insert quote update: %w", err)
 		}
@@ -111,7 +111,7 @@ func (r *QuoteRepository) EnqueueUpdate(
 			// Concurrent request with the exact same idempotencyKey committed first;
 			// discard this transaction and return the winner.
 			_ = tx.Rollback(ctx)
-			return r.mustFindByIdempotencyKey(ctx, idempotencyKey, pairStr)
+			return r.mustFindByIdempotencyKey(ctx, idempotencyKey, pair)
 		}
 	}
 
@@ -140,7 +140,7 @@ func (r *QuoteRepository) GetUpdateByID(ctx context.Context, id uuid.UUID) (doma
 }
 
 // GetLatestByPair retrieves the latest completed quote for a normalized currency pair.
-func (r *QuoteRepository) GetLatestByPair(ctx context.Context, pair string) (domain.LatestQuote, error) {
+func (r *QuoteRepository) GetLatestByPair(ctx context.Context, pair domain.CurrencyPair) (domain.LatestQuote, error) {
 	const query = `
 		SELECT update_id, currency_pair, price::text, updated_at
 		FROM latest_quotes
@@ -148,19 +148,25 @@ func (r *QuoteRepository) GetLatestByPair(ctx context.Context, pair string) (dom
 	`
 	var (
 		lq       domain.LatestQuote
+		pairStr  string
 		priceStr string
 	)
-	err := r.pool.QueryRow(ctx, query, pair).Scan(&lq.UpdateID, &lq.CurrencyPair, &priceStr, &lq.UpdatedAt)
+	err := r.pool.QueryRow(ctx, query, pair.String()).Scan(&lq.UpdateID, &pairStr, &priceStr, &lq.UpdatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.LatestQuote{}, domain.ErrNotFound
 		}
 		return domain.LatestQuote{}, fmt.Errorf("get latest quote: %w", err)
 	}
+	parsedPair, err := domain.ParseCurrencyPair(pairStr)
+	if err != nil {
+		return domain.LatestQuote{}, fmt.Errorf("parse latest quote pair %q: %w", pairStr, err)
+	}
 	price, err := decimal.NewFromString(priceStr)
 	if err != nil {
 		return domain.LatestQuote{}, fmt.Errorf("parse latest quote price %q: %w", priceStr, err)
 	}
+	lq.CurrencyPair = parsedPair
 	lq.Price = price
 	return lq, nil
 }
@@ -184,7 +190,7 @@ func (r *QuoteRepository) ClaimNextPending(ctx context.Context, leaseDuration ti
 		    locked_until = NOW() + ($1 * INTERVAL '1 millisecond')
 		FROM next_job
 		WHERE q.id = next_job.id
-		RETURNING q.id, q.currency_pair, q.base_currency, q.quote_currency, q.status,
+		RETURNING q.id, q.currency_pair, q.status,
 		          q.price::text, q.updated_at, q.error_message, q.attempts, q.next_attempt_at, q.locked_until, q.created_at
 	`
 
@@ -209,7 +215,7 @@ func (r *QuoteRepository) CompleteUpdate(
 	ctx context.Context,
 	id uuid.UUID,
 	attempt int,
-	pair string,
+	pair domain.CurrencyPair,
 	price decimal.Decimal,
 	updatedAt time.Time,
 ) error {
@@ -248,7 +254,7 @@ func (r *QuoteRepository) CompleteUpdate(
 		    updated_at = EXCLUDED.updated_at
 		WHERE EXCLUDED.updated_at >= latest_quotes.updated_at
 	`
-	if _, err := tx.Exec(ctx, upsertLatestSQL, pair, id, priceText, updatedAt.UTC()); err != nil {
+	if _, err := tx.Exec(ctx, upsertLatestSQL, pair.String(), id, priceText, updatedAt.UTC()); err != nil {
 		return fmt.Errorf("upsert latest quote: %w", err)
 	}
 
@@ -302,10 +308,10 @@ func (r *QuoteRepository) findByIdempotencyKey(
 	ctx context.Context,
 	q rowQuerier,
 	key string,
-	expectedPair string,
+	expectedPair domain.CurrencyPair,
 ) (domain.QuoteUpdate, bool, error) {
 	const query = `
-		SELECT u.id, u.currency_pair, u.base_currency, u.quote_currency, u.status,
+		SELECT u.id, u.currency_pair, u.status,
 		       u.price::text, u.updated_at, u.error_message, u.attempts, u.next_attempt_at, u.locked_until, u.created_at
 		FROM idempotency_keys k
 		JOIN quote_updates u ON u.id = k.update_id
@@ -324,7 +330,7 @@ func (r *QuoteRepository) findByIdempotencyKey(
 	return update, true, nil
 }
 
-func (r *QuoteRepository) mustFindByIdempotencyKey(ctx context.Context, key, expectedPair string) (domain.QuoteUpdate, bool, error) {
+func (r *QuoteRepository) mustFindByIdempotencyKey(ctx context.Context, key string, expectedPair domain.CurrencyPair) (domain.QuoteUpdate, bool, error) {
 	existing, found, err := r.findByIdempotencyKey(ctx, r.pool, key, expectedPair)
 	if err != nil {
 		return domain.QuoteUpdate{}, false, err
@@ -369,14 +375,13 @@ func (r *QuoteRepository) insertIdempotencyKey(ctx context.Context, tx pgx.Tx, k
 func scanQuoteUpdate(row pgx.Row) (domain.QuoteUpdate, error) {
 	var (
 		u        domain.QuoteUpdate
+		pairStr  string
 		status   string
 		priceStr *string
 	)
 	err := row.Scan(
 		&u.ID,
-		&u.CurrencyPair,
-		&u.BaseCurrency,
-		&u.QuoteCurrency,
+		&pairStr,
 		&status,
 		&priceStr,
 		&u.UpdatedAt,
@@ -389,6 +394,11 @@ func scanQuoteUpdate(row pgx.Row) (domain.QuoteUpdate, error) {
 	if err != nil {
 		return domain.QuoteUpdate{}, err
 	}
+	pair, err := domain.ParseCurrencyPair(pairStr)
+	if err != nil {
+		return domain.QuoteUpdate{}, fmt.Errorf("parse currency pair %q: %w", pairStr, err)
+	}
+	u.CurrencyPair = pair
 	u.Status = domain.UpdateStatus(status)
 	if priceStr != nil {
 		d, err := decimal.NewFromString(*priceStr)

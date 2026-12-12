@@ -17,7 +17,7 @@ const maxIdempotencyKeyLen = 128
 type QuoteStore interface {
 	EnqueueUpdate(ctx context.Context, pair domain.CurrencyPair, idempotencyKey string, dedupInFlight bool) (domain.QuoteUpdate, bool, error)
 	GetUpdateByID(ctx context.Context, id uuid.UUID) (domain.QuoteUpdate, error)
-	GetLatestByPair(ctx context.Context, pair string) (domain.LatestQuote, error)
+	GetLatestByPair(ctx context.Context, pair domain.CurrencyPair) (domain.LatestQuote, error)
 }
 
 // JobNotifier wakes background workers when a new quote update job is persisted.
@@ -84,7 +84,7 @@ func (s *QuoteService) GetLatestQuote(ctx context.Context, rawPair string) (doma
 	if err != nil {
 		return domain.LatestQuote{}, err
 	}
-	return s.store.GetLatestByPair(ctx, pair.String())
+	return s.store.GetLatestByPair(ctx, pair)
 }
 
 func sanitizeIdempotencyKey(raw string) (string, error) {

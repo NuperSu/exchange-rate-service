@@ -82,7 +82,7 @@ func TestIntegrationIdempotencyKeyReplayAndConflict(t *testing.T) {
 	if err != nil || claim == nil || claim.ID != first.ID {
 		t.Fatalf("claim = %v, err = %v", claim, err)
 	}
-	if err := repo.CompleteUpdate(ctx, first.ID, claim.Attempts, pair.String(), price, now); err != nil {
+	if err := repo.CompleteUpdate(ctx, first.ID, claim.Attempts, pair, price, now); err != nil {
 		t.Fatalf("CompleteUpdate: %v", err)
 	}
 
@@ -206,14 +206,14 @@ func TestIntegrationSkipLockedAndMonotonicLatest(t *testing.T) {
 	newerTime := time.Now().UTC().Truncate(time.Microsecond)
 	olderTime := newerTime.Add(-5 * time.Second)
 
-	if err := repo.CompleteUpdate(ctx, j2.ID, 1, pair.String(), decimal.RequireFromString("20.50000000"), newerTime); err != nil {
+	if err := repo.CompleteUpdate(ctx, j2.ID, 1, pair, decimal.RequireFromString("20.50000000"), newerTime); err != nil {
 		t.Fatalf("complete j2: %v", err)
 	}
-	if err := repo.CompleteUpdate(ctx, j1.ID, 1, pair.String(), decimal.RequireFromString("19.99000000"), olderTime); err != nil {
+	if err := repo.CompleteUpdate(ctx, j1.ID, 1, pair, decimal.RequireFromString("19.99000000"), olderTime); err != nil {
 		t.Fatalf("complete j1: %v", err)
 	}
 
-	latest, err := repo.GetLatestByPair(ctx, pair.String())
+	latest, err := repo.GetLatestByPair(ctx, pair)
 	if err != nil {
 		t.Fatalf("GetLatestByPair: %v", err)
 	}

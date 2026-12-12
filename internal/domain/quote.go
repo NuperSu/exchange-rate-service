@@ -20,9 +20,7 @@ const (
 // QuoteUpdate represents a single asynchronous quote update request and its result.
 type QuoteUpdate struct {
 	ID            uuid.UUID
-	CurrencyPair  string
-	BaseCurrency  string
-	QuoteCurrency string
+	CurrencyPair  CurrencyPair
 	Status        UpdateStatus
 	Price         *decimal.Decimal
 	UpdatedAt     *time.Time
@@ -36,7 +34,7 @@ type QuoteUpdate struct {
 // LatestQuote represents the most recently completed quote for a currency pair.
 type LatestQuote struct {
 	UpdateID     uuid.UUID
-	CurrencyPair string
+	CurrencyPair CurrencyPair
 	Price        decimal.Decimal
 	UpdatedAt    time.Time
 }

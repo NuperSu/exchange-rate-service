@@ -16,7 +16,7 @@ import (
 type fakeQuoteStore struct {
 	enqueueFn   func(ctx context.Context, pair domain.CurrencyPair, key string, dedup bool) (domain.QuoteUpdate, bool, error)
 	getByIDFn   func(ctx context.Context, id uuid.UUID) (domain.QuoteUpdate, error)
-	getLatestFn func(ctx context.Context, pair string) (domain.LatestQuote, error)
+	getLatestFn func(ctx context.Context, pair domain.CurrencyPair) (domain.LatestQuote, error)
 }
 
 func (f *fakeQuoteStore) EnqueueUpdate(ctx context.Context, pair domain.CurrencyPair, key string, dedup bool) (domain.QuoteUpdate, bool, error) {
@@ -27,7 +27,7 @@ func (f *fakeQuoteStore) GetUpdateByID(ctx context.Context, id uuid.UUID) (domai
 	return f.getByIDFn(ctx, id)
 }
 
-func (f *fakeQuoteStore) GetLatestByPair(ctx context.Context, pair string) (domain.LatestQuote, error) {
+func (f *fakeQuoteStore) GetLatestByPair(ctx context.Context, pair domain.CurrencyPair) (domain.LatestQuote, error) {
 	return f.getLatestFn(ctx, pair)
 }
 
@@ -51,11 +51,9 @@ func TestRequestUpdateSuccessAndNotify(t *testing.T) {
 			gotKey = key
 			gotDedup = dedup
 			return domain.QuoteUpdate{
-				ID:            wantID,
-				CurrencyPair:  pair.String(),
-				BaseCurrency:  pair.Base,
-				QuoteCurrency: pair.Quote,
-				Status:        domain.StatusPending,
+				ID:           wantID,
+				CurrencyPair: pair,
+				Status:       domain.StatusPending,
 			}, true, nil
 		},
 	}
@@ -88,7 +86,7 @@ func TestRequestUpdateDoesNotNotifyOnReplayOrDedup(t *testing.T) {
 		enqueueFn: func(_ context.Context, pair domain.CurrencyPair, _ string, _ bool) (domain.QuoteUpdate, bool, error) {
 			return domain.QuoteUpdate{
 				ID:           uuid.New(),
-				CurrencyPair: pair.String(),
+				CurrencyPair: pair,
 				Status:       domain.StatusPending,
 			}, false, nil
 		},
@@ -121,10 +119,10 @@ func TestRequestUpdateValidationErrors(t *testing.T) {
 func TestGetLatestQuoteNormalizesPair(t *testing.T) {
 	now := time.Now().UTC()
 	wantPrice := decimal.RequireFromString("21.45")
-	var capturedPair string
+	var capturedPair domain.CurrencyPair
 
 	store := &fakeQuoteStore{
-		getLatestFn: func(_ context.Context, pair string) (domain.LatestQuote, error) {
+		getLatestFn: func(_ context.Context, pair domain.CurrencyPair) (domain.LatestQuote, error) {
 			capturedPair = pair
 			return domain.LatestQuote{
 				UpdateID:     uuid.New(),
@@ -140,8 +138,8 @@ func TestGetLatestQuoteNormalizesPair(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetLatestQuote() unexpected error: %v", err)
 	}
-	if capturedPair != "USD/MXN" {
-		t.Errorf("capturedPair = %q, want USD/MXN", capturedPair)
+	if capturedPair.String() != "USD/MXN" {
+		t.Errorf("capturedPair = %q, want USD/MXN", capturedPair.String())
 	}
 	if !got.Price.Equal(wantPrice) {
 		t.Errorf("Price = %s, want %s", got.Price, wantPrice)

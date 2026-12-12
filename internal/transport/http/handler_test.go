@@ -57,7 +57,7 @@ func TestCreateQuoteUpdate(t *testing.T) {
 			gotKey = rawKey
 			return domain.QuoteUpdate{
 				ID:           updateID,
-				CurrencyPair: "EUR/MXN",
+				CurrencyPair: domain.CurrencyPair{Base: "EUR", Quote: "MXN"},
 				Status:       domain.StatusPending,
 				CreatedAt:    now,
 			}, nil
@@ -180,7 +180,7 @@ func TestGetQuoteByID(t *testing.T) {
 			if id == updateID {
 				return domain.QuoteUpdate{
 					ID:           updateID,
-					CurrencyPair: "EUR/MXN",
+					CurrencyPair: domain.CurrencyPair{Base: "EUR", Quote: "MXN"},
 					Status:       domain.StatusCompleted,
 					Price:        &price,
 					UpdatedAt:    &now,
@@ -235,7 +235,7 @@ func TestFailedQuoteResponseHidesStoredError(t *testing.T) {
 	privateError := "provider response exposed internal details"
 	resp := toQuoteUpdateResponse(domain.QuoteUpdate{
 		ID:           uuid.New(),
-		CurrencyPair: "EUR/MXN",
+		CurrencyPair: domain.CurrencyPair{Base: "EUR", Quote: "MXN"},
 		Status:       domain.StatusFailed,
 		ErrorMessage: &privateError,
 		CreatedAt:    time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC),
@@ -254,7 +254,7 @@ func TestGetLatestQuote(t *testing.T) {
 			if rawPair == "EUR/MXN" {
 				return domain.LatestQuote{
 					UpdateID:     updateID,
-					CurrencyPair: "EUR/MXN",
+					CurrencyPair: domain.CurrencyPair{Base: "EUR", Quote: "MXN"},
 					Price:        decimal.RequireFromString("0.0000544170"),
 					UpdatedAt:    now,
 				}, nil

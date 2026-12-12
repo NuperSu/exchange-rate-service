@@ -60,7 +60,7 @@ func (m *memJobStore) ClaimNextPending(_ context.Context, _ time.Duration) (*dom
 	return &job, nil
 }
 
-func (m *memJobStore) CompleteUpdate(_ context.Context, id uuid.UUID, _ int, _ string, price decimal.Decimal, _ time.Time) error {
+func (m *memJobStore) CompleteUpdate(_ context.Context, id uuid.UUID, _ int, _ domain.CurrencyPair, price decimal.Decimal, _ time.Time) error {
 	m.mu.Lock()
 	m.completed[id] = price
 	m.mu.Unlock()
@@ -91,11 +91,9 @@ func discardLogger() *slog.Logger {
 func TestPoolCompletesJobOnNotify(t *testing.T) {
 	jobID := uuid.New()
 	store := newMemJobStore(domain.QuoteUpdate{
-		ID:            jobID,
-		CurrencyPair:  "EUR/MXN",
-		BaseCurrency:  "EUR",
-		QuoteCurrency: "MXN",
-		Status:        domain.StatusPending,
+		ID:           jobID,
+		CurrencyPair: domain.CurrencyPair{Base: "EUR", Quote: "MXN"},
+		Status:       domain.StatusPending,
 	})
 	wantRate := decimal.RequireFromString("21.4523")
 	prov := &stubProvider{
@@ -142,11 +140,9 @@ func TestPoolCompletesJobOnNotify(t *testing.T) {
 func TestPoolSchedulesRetryOnTemporaryError(t *testing.T) {
 	jobID := uuid.New()
 	store := newMemJobStore(domain.QuoteUpdate{
-		ID:            jobID,
-		CurrencyPair:  "USD/MXN",
-		BaseCurrency:  "USD",
-		QuoteCurrency: "MXN",
-		Status:        domain.StatusPending,
+		ID:           jobID,
+		CurrencyPair: domain.CurrencyPair{Base: "USD", Quote: "MXN"},
+		Status:       domain.StatusPending,
 	})
 	prov := &stubProvider{
 		fn: func(_ context.Context, _, _ string) (decimal.Decimal, error) {
@@ -200,12 +196,10 @@ func TestPoolFailsPermanentlyOnNonTemporaryErrorOrExhaustedAttempts(t *testing.T
 		t.Run(tc.name, func(t *testing.T) {
 			jobID := uuid.New()
 			store := newMemJobStore(domain.QuoteUpdate{
-				ID:            jobID,
-				CurrencyPair:  "EUR/USD",
-				BaseCurrency:  "EUR",
-				QuoteCurrency: "USD",
-				Status:        domain.StatusPending,
-				Attempts:      tc.attempts,
+				ID:           jobID,
+				CurrencyPair: domain.CurrencyPair{Base: "EUR", Quote: "USD"},
+				Status:       domain.StatusPending,
+				Attempts:     tc.attempts,
 			})
 			prov := &stubProvider{
 				fn: func(_ context.Context, _, _ string) (decimal.Decimal, error) {
@@ -244,7 +238,7 @@ type failingCompletionStore struct {
 	completionErr error
 }
 
-func (s *failingCompletionStore) CompleteUpdate(_ context.Context, _ uuid.UUID, _ int, _ string, _ decimal.Decimal, _ time.Time) error {
+func (s *failingCompletionStore) CompleteUpdate(_ context.Context, _ uuid.UUID, _ int, _ domain.CurrencyPair, _ decimal.Decimal, _ time.Time) error {
 	return s.completionErr
 }
 

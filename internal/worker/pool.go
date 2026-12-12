@@ -21,7 +21,7 @@ const PersistShutdownTimeout = 5 * time.Second
 // JobStore defines the repository operations used by the background worker pool.
 type JobStore interface {
 	ClaimNextPending(ctx context.Context, leaseDuration time.Duration) (*domain.QuoteUpdate, error)
-	CompleteUpdate(ctx context.Context, id uuid.UUID, attempt int, pair string, price decimal.Decimal, updatedAt time.Time) error
+	CompleteUpdate(ctx context.Context, id uuid.UUID, attempt int, pair domain.CurrencyPair, price decimal.Decimal, updatedAt time.Time) error
 	ScheduleRetry(ctx context.Context, id uuid.UUID, attempt int, nextAttemptAt time.Time, errMsg string) error
 	FailUpdate(ctx context.Context, id uuid.UUID, attempt int, errMsg string) error
 }
@@ -158,7 +158,7 @@ func (p *Pool) processJob(ctx context.Context, workerID int, job domain.QuoteUpd
 	log := p.logger.With(
 		slog.Int("worker_id", workerID),
 		slog.String("update_id", job.ID.String()),
-		slog.String("currency_pair", job.CurrencyPair),
+		slog.String("currency_pair", job.CurrencyPair.String()),
 		slog.Int("attempt", job.Attempts),
 	)
 
@@ -167,7 +167,7 @@ func (p *Pool) processJob(ctx context.Context, workerID int, job domain.QuoteUpd
 		p.persistFailure(ctx, log, job, false, "maximum attempts exhausted")
 		return
 	}
-	rate, err := p.provider.GetRate(ctx, job.BaseCurrency, job.QuoteCurrency)
+	rate, err := p.provider.GetRate(ctx, job.CurrencyPair.Base, job.CurrencyPair.Quote)
 	if err == nil {
 		persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), PersistShutdownTimeout)
 		persistErr := p.store.CompleteUpdate(persistCtx, job.ID, job.Attempts, job.CurrencyPair, rate, p.now().UTC())

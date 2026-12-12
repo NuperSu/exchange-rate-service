@@ -33,13 +33,13 @@ func TestIntegrationStaleLeaseCannotWrite(t *testing.T) {
 	price := decimal.RequireFromString("0.00005441700")
 	for _, terminal := range []bool{false, true} {
 		if terminal {
-			if err = repo.CompleteUpdate(ctx, job.ID, second.Attempts, pair.String(), price, now); err != nil {
+			if err = repo.CompleteUpdate(ctx, job.ID, second.Attempts, pair, price, now); err != nil {
 				t.Fatal(err)
 			}
 		}
 		operations := []func() error{
 			func() error {
-				return repo.CompleteUpdate(ctx, job.ID, first.Attempts, pair.String(), decimal.NewFromInt(9), now.Add(time.Hour))
+				return repo.CompleteUpdate(ctx, job.ID, first.Attempts, pair, decimal.NewFromInt(9), now.Add(time.Hour))
 			},
 			func() error { return repo.FailUpdate(ctx, job.ID, first.Attempts, "stale") },
 			func() error { return repo.ScheduleRetry(ctx, job.ID, first.Attempts, now, "stale") },
@@ -50,7 +50,7 @@ func TestIntegrationStaleLeaseCannotWrite(t *testing.T) {
 			}
 		}
 	}
-	latest, err := repo.GetLatestByPair(ctx, pair.String())
+	latest, err := repo.GetLatestByPair(ctx, pair)
 	if err != nil || domain.FormatPrice(latest.Price) != "0.00005441700" {
 		t.Fatalf("latest=%+v err=%v", latest, err)
 	}
