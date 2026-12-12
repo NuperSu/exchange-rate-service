@@ -1,5 +1,8 @@
-.git
-bin
-*.pdf
-coverage.out
-.env
+*
+!go.mod
+!go.sum
+!api/
+!cmd/
+!internal/
+!migrations/
+**/*_test.go
