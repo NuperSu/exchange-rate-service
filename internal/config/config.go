@@ -23,7 +23,7 @@ type Config struct {
 	ShutdownTimeout  time.Duration `env:"SHUTDOWN_TIMEOUT" envDefault:"15s"`
 
 	// Logging
-	LogLevel string `env:"LOG_LEVEL" envDefault:"info"`
+	LogLevel LogLevel `env:"LOG_LEVEL" envDefault:"info"`
 
 	// Database
 	DatabaseURL string `env:"DATABASE_URL" envDefault:"postgres://postgres:postgres@localhost:5432/quotes?sslmode=disable"`
@@ -60,17 +60,15 @@ func Load() (Config, error) {
 	return cfg, nil
 }
 
-// ParseLogLevel parses a configured log level string into a slog.Level.
-func ParseLogLevel(raw string) (slog.Level, error) {
-	normalized := strings.ToLower(strings.TrimSpace(raw))
-	if normalized == "warning" {
-		normalized = "warn"
+// LogLevel accepts the standard slog levels and the warning alias.
+type LogLevel struct{ slog.Level }
+
+func (l *LogLevel) UnmarshalText(raw []byte) error {
+	value := strings.TrimSpace(string(raw))
+	if strings.EqualFold(value, "warning") {
+		value = "warn"
 	}
-	var level slog.Level
-	if err := level.UnmarshalText([]byte(normalized)); err != nil {
-		return slog.LevelInfo, fmt.Errorf("invalid LOG_LEVEL %q: must be debug, info, warn, or error", raw)
-	}
-	return level, nil
+	return l.Level.UnmarshalText([]byte(value))
 }
 
 // Validate checks configuration values and normalizes currency codes.
@@ -89,9 +87,6 @@ func (c *Config) Validate() error {
 	}
 	if c.ShutdownTimeout < worker.PersistShutdownTimeout {
 		return fmt.Errorf("SHUTDOWN_TIMEOUT must be >= %s", worker.PersistShutdownTimeout)
-	}
-	if _, err := ParseLogLevel(c.LogLevel); err != nil {
-		return err
 	}
 	if strings.TrimSpace(c.DatabaseURL) == "" {
 		return fmt.Errorf("DATABASE_URL must not be empty")

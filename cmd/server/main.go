@@ -31,12 +31,8 @@ func run() error {
 		return err
 	}
 
-	level, err := config.ParseLogLevel(cfg.LogLevel)
-	if err != nil {
-		return err
-	}
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
-		Level: level,
+		Level: cfg.LogLevel.Level,
 	}))
 	slog.SetDefault(logger)
 

@@ -45,6 +45,11 @@ func TestCurrencyValidatorParse(t *testing.T) {
 			wantErr: ErrInvalidCurrencyPair,
 		},
 		{
+			name:    "non-ASCII long s uppercases to ASCII S",
+			input:   "UſD/EUR",
+			wantErr: ErrInvalidCurrencyPair,
+		},
+		{
 			name:    "non-alpha currency",
 			input:   "EU1/MXN",
 			wantErr: ErrInvalidCurrencyPair,

@@ -1,7 +1,9 @@
 package config
 
 import (
+	"log/slog"
 	"os"
+	"slices"
 	"testing"
 	"time"
 )
@@ -90,7 +92,10 @@ func TestLoadCustomEnv(t *testing.T) {
 	if cfg.WorkerPollInterval != 500*time.Millisecond {
 		t.Errorf("WorkerPollInterval = %v, want 500ms", cfg.WorkerPollInterval)
 	}
-	if len(cfg.SupportedCurrencies) != 4 {
+	if cfg.LogLevel.Level != slog.LevelWarn {
+		t.Errorf("LogLevel = %v, want WARN", cfg.LogLevel)
+	}
+	if !slices.Equal(cfg.SupportedCurrencies, []string{"EUR", "GBP", "MXN", "USD"}) {
 		t.Errorf("SupportedCurrencies = %v, want 4 deduplicated currencies", cfg.SupportedCurrencies)
 	}
 }
@@ -107,6 +112,10 @@ func TestValidateErrors(t *testing.T) {
 		{
 			name: "single currency",
 			env:  map[string]string{"SUPPORTED_CURRENCIES": "USD"},
+		},
+		{
+			name: "non-ASCII currency code",
+			env:  map[string]string{"SUPPORTED_CURRENCIES": "EUR,UſD"},
 		},
 		{
 			name: "invalid currency code",
