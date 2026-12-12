@@ -23,13 +23,39 @@ type CurrencyValidator struct {
 	supportedList []string
 }
 
+// NormalizeCurrencyCode trims, uppercases, and validates a 3-letter ASCII ISO-4217 currency code.
+func NormalizeCurrencyCode(raw string) (string, bool) {
+	code := strings.ToUpper(strings.TrimSpace(raw))
+	if !isAlpha3(code) {
+		return "", false
+	}
+	return code, true
+}
+
+// NormalizeCurrencies validates, normalizes, and deduplicates a slice of ISO-4217 currency codes.
+func NormalizeCurrencies(raw []string) ([]string, error) {
+	seen := make(map[string]struct{}, len(raw))
+	normalized := make([]string, 0, len(raw))
+	for _, item := range raw {
+		code, ok := NormalizeCurrencyCode(item)
+		if !ok {
+			return nil, fmt.Errorf("invalid currency code %q: must be 3 ASCII letters", item)
+		}
+		if _, dup := seen[code]; !dup {
+			seen[code] = struct{}{}
+			normalized = append(normalized, code)
+		}
+	}
+	return normalized, nil
+}
+
 // NewCurrencyValidator builds a validator for the given ISO-4217 currency codes.
 func NewCurrencyValidator(currencies []string) *CurrencyValidator {
 	supported := make(map[string]struct{}, len(currencies))
 	list := make([]string, 0, len(currencies))
 	for _, c := range currencies {
-		code := strings.ToUpper(strings.TrimSpace(c))
-		if code == "" {
+		code, ok := NormalizeCurrencyCode(c)
+		if !ok {
 			continue
 		}
 		if _, exists := supported[code]; !exists {

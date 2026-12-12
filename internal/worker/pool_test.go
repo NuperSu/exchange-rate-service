@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"sync"
 	"testing"
@@ -86,7 +85,7 @@ func (m *memJobStore) FailUpdate(_ context.Context, id uuid.UUID, _ int, errMsg 
 }
 
 func discardLogger() *slog.Logger {
-	return slog.New(slog.NewTextHandler(io.Discard, nil))
+	return slog.New(slog.DiscardHandler)
 }
 
 func TestPoolCompletesJobOnNotify(t *testing.T) {

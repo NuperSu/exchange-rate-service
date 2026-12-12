@@ -1,11 +1,47 @@
 package config
 
 import (
+	"os"
 	"testing"
 	"time"
 )
 
+var allConfigEnvKeys = []string{
+	"HTTP_ADDR",
+	"HTTP_READ_TIMEOUT",
+	"HTTP_WRITE_TIMEOUT",
+	"HTTP_IDLE_TIMEOUT",
+	"SHUTDOWN_TIMEOUT",
+	"LOG_LEVEL",
+	"DATABASE_URL",
+	"DB_MAX_CONNS",
+	"DB_MIN_CONNS",
+	"SUPPORTED_CURRENCIES",
+	"INFLIGHT_DEDUP_ENABLED",
+	"WORKER_COUNT",
+	"WORKER_POLL_INTERVAL",
+	"WORKER_LEASE_DURATION",
+	"WORKER_MAX_ATTEMPTS",
+	"WORKER_RETRY_BASE_DELAY",
+	"FRANKFURTER_BASE_URL",
+	"FRANKFURTER_TIMEOUT",
+}
+
+func clearConfigEnv(t *testing.T) {
+	t.Helper()
+	for _, k := range allConfigEnvKeys {
+		if prev, ok := os.LookupEnv(k); ok {
+			t.Cleanup(func() { _ = os.Setenv(k, prev) })
+		} else {
+			t.Cleanup(func() { _ = os.Unsetenv(k) })
+		}
+		_ = os.Unsetenv(k)
+	}
+}
+
 func TestLoadDefaults(t *testing.T) {
+	clearConfigEnv(t)
+
 	cfg, err := Load()
 	if err != nil {
 		t.Fatalf("Load() unexpected error: %v", err)
@@ -29,11 +65,13 @@ func TestLoadDefaults(t *testing.T) {
 }
 
 func TestLoadCustomEnv(t *testing.T) {
+	clearConfigEnv(t)
 	t.Setenv("HTTP_ADDR", ":9090")
 	t.Setenv("WORKER_COUNT", "4")
 	t.Setenv("INFLIGHT_DEDUP_ENABLED", "false")
 	t.Setenv("SUPPORTED_CURRENCIES", "usd, eur, mxn, gbp, USD")
 	t.Setenv("WORKER_POLL_INTERVAL", "500ms")
+	t.Setenv("LOG_LEVEL", "warning")
 
 	cfg, err := Load()
 	if err != nil {
@@ -95,6 +133,18 @@ func TestValidateErrors(t *testing.T) {
 			env:  map[string]string{"SHUTDOWN_TIMEOUT": "0s"},
 		},
 		{
+			name: "shutdown timeout below worker persist budget",
+			env:  map[string]string{"SHUTDOWN_TIMEOUT": "4s"},
+		},
+		{
+			name: "invalid log level",
+			env:  map[string]string{"LOG_LEVEL": "debg"},
+		},
+		{
+			name: "invalid frankfurter base url",
+			env:  map[string]string{"FRANKFURTER_BASE_URL": "not-a-url"},
+		},
+		{
 			name: "lease does not exceed provider timeout and persistence margin",
 			env:  map[string]string{"WORKER_LEASE_DURATION": "15s", "FRANKFURTER_TIMEOUT": "10s"},
 		},
@@ -102,6 +152,7 @@ func TestValidateErrors(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			clearConfigEnv(t)
 			for k, v := range tc.env {
 				t.Setenv(k, v)
 			}

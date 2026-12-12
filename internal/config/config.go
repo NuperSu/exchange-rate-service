@@ -2,10 +2,15 @@ package config
 
 import (
 	"fmt"
+	"log/slog"
+	"net/url"
 	"strings"
 	"time"
 
 	"github.com/caarlos0/env/v11"
+
+	"exchange-rate-service/internal/domain"
+	"exchange-rate-service/internal/worker"
 )
 
 // Config holds all runtime configuration loaded from environment variables.
@@ -55,6 +60,19 @@ func Load() (Config, error) {
 	return cfg, nil
 }
 
+// ParseLogLevel parses a configured log level string into a slog.Level.
+func ParseLogLevel(raw string) (slog.Level, error) {
+	normalized := strings.ToLower(strings.TrimSpace(raw))
+	if normalized == "warning" {
+		normalized = "warn"
+	}
+	var level slog.Level
+	if err := level.UnmarshalText([]byte(normalized)); err != nil {
+		return slog.LevelInfo, fmt.Errorf("invalid LOG_LEVEL %q: must be debug, info, warn, or error", raw)
+	}
+	return level, nil
+}
+
 // Validate checks configuration values and normalizes currency codes.
 func (c *Config) Validate() error {
 	if strings.TrimSpace(c.HTTPAddr) == "" {
@@ -69,8 +87,11 @@ func (c *Config) Validate() error {
 	if c.HTTPIdleTimeout <= 0 {
 		return fmt.Errorf("HTTP_IDLE_TIMEOUT must be > 0")
 	}
-	if c.ShutdownTimeout <= 0 {
-		return fmt.Errorf("SHUTDOWN_TIMEOUT must be > 0")
+	if c.ShutdownTimeout < worker.PersistShutdownTimeout {
+		return fmt.Errorf("SHUTDOWN_TIMEOUT must be >= %s", worker.PersistShutdownTimeout)
+	}
+	if _, err := ParseLogLevel(c.LogLevel); err != nil {
+		return err
 	}
 	if strings.TrimSpace(c.DatabaseURL) == "" {
 		return fmt.Errorf("DATABASE_URL must not be empty")
@@ -96,32 +117,20 @@ func (c *Config) Validate() error {
 	if c.WorkerRetryBaseDelay <= 0 {
 		return fmt.Errorf("WORKER_RETRY_BASE_DELAY must be > 0")
 	}
-	if strings.TrimSpace(c.FrankfurterBaseURL) == "" {
-		return fmt.Errorf("FRANKFURTER_BASE_URL must not be empty")
+	parsedBaseURL, err := url.Parse(strings.TrimSpace(c.FrankfurterBaseURL))
+	if err != nil || (parsedBaseURL.Scheme != "http" && parsedBaseURL.Scheme != "https") || parsedBaseURL.Host == "" {
+		return fmt.Errorf("FRANKFURTER_BASE_URL must be a valid http or https URL")
 	}
 	if c.FrankfurterTimeout <= 0 {
 		return fmt.Errorf("FRANKFURTER_TIMEOUT must be > 0")
 	}
-	if c.WorkerLeaseDuration <= c.FrankfurterTimeout+5*time.Second {
-		return fmt.Errorf("WORKER_LEASE_DURATION must exceed FRANKFURTER_TIMEOUT by more than 5s")
+	if c.WorkerLeaseDuration <= c.FrankfurterTimeout+worker.PersistShutdownTimeout {
+		return fmt.Errorf("WORKER_LEASE_DURATION must exceed FRANKFURTER_TIMEOUT by more than %s", worker.PersistShutdownTimeout)
 	}
 
-	seen := make(map[string]struct{}, len(c.SupportedCurrencies))
-	normalized := make([]string, 0, len(c.SupportedCurrencies))
-	for _, raw := range c.SupportedCurrencies {
-		code := strings.ToUpper(strings.TrimSpace(raw))
-		if len(code) != 3 {
-			return fmt.Errorf("invalid currency code %q in SUPPORTED_CURRENCIES: must be 3 letters", raw)
-		}
-		for _, ch := range code {
-			if ch < 'A' || ch > 'Z' {
-				return fmt.Errorf("invalid currency code %q in SUPPORTED_CURRENCIES: must be ASCII letters", raw)
-			}
-		}
-		if _, dup := seen[code]; !dup {
-			seen[code] = struct{}{}
-			normalized = append(normalized, code)
-		}
+	normalized, err := domain.NormalizeCurrencies(c.SupportedCurrencies)
+	if err != nil {
+		return fmt.Errorf("SUPPORTED_CURRENCIES: %w", err)
 	}
 	if len(normalized) < 2 {
 		return fmt.Errorf("SUPPORTED_CURRENCIES must contain at least 2 distinct currencies")

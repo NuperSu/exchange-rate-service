@@ -14,7 +14,9 @@ import (
 	"exchange-rate-service/internal/provider"
 )
 
-const persistShutdownTimeout = 5 * time.Second
+// PersistShutdownTimeout is the bounded time allowed for a worker to persist
+// an in-flight completion or failure/retry during graceful shutdown.
+const PersistShutdownTimeout = 5 * time.Second
 
 // JobStore defines the repository operations used by the background worker pool.
 type JobStore interface {
@@ -56,7 +58,7 @@ func NewPool(store JobStore, rateProvider provider.RateProvider, logger *slog.Lo
 		cfg.LeaseDuration = 30 * time.Second
 	}
 	if cfg.MaxAttempts < 1 {
-		cfg.MaxAttempts = 1
+		cfg.MaxAttempts = 3
 	}
 	if cfg.RetryBaseDelay <= 0 {
 		cfg.RetryBaseDelay = 2 * time.Second
@@ -167,11 +169,11 @@ func (p *Pool) processJob(ctx context.Context, workerID int, job domain.QuoteUpd
 	}
 	rate, err := p.provider.GetRate(ctx, job.BaseCurrency, job.QuoteCurrency)
 	if err == nil {
-		persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistShutdownTimeout)
+		persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), PersistShutdownTimeout)
 		persistErr := p.store.CompleteUpdate(persistCtx, job.ID, job.Attempts, job.CurrencyPair, rate, p.now().UTC())
 		cancel()
 		if persistErr == nil {
-			log.Info("quote update completed", slog.String("price", rate.String()))
+			log.Info("quote update completed", slog.String("price", domain.FormatPrice(rate)))
 			return
 		}
 		if errors.Is(persistErr, domain.ErrLeaseLost) {
@@ -191,7 +193,7 @@ func (p *Pool) processJob(ctx context.Context, workerID int, job domain.QuoteUpd
 
 // Persist only service-owned messages; provider errors can contain private response data.
 func (p *Pool) persistFailure(ctx context.Context, log *slog.Logger, job domain.QuoteUpdate, retry bool, message string) {
-	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistShutdownTimeout)
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), PersistShutdownTimeout)
 	defer cancel()
 	var err error
 	if retry && job.Attempts < p.cfg.MaxAttempts {
