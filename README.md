@@ -1,197 +1,114 @@
 # Exchange Rate Service
 
-An asynchronous currency exchange rate quote service written in **Go**, backed by **PostgreSQL**, and fetching reference rates from the **Frankfurter API** (`https://api.frankfurter.dev` — no API key required).
+This Go service fetches exchange rates from [Frankfurter](https://api.frankfurter.dev) in the background. Request a refresh, then use its ID to check the result. If you only need the last successful rate, query the currency pair directly.
 
-## Features
+## Run with Docker Compose
 
-- **Asynchronous HTTP/JSON API**
-  - `POST /api/v1/quotes/updates` — enqueues a quote refresh and immediately returns an update ID (`202 Accepted`) without calling external APIs in the request handler.
-  - `GET /api/v1/quotes/updates/{id}` — returns the update status (`pending`, `processing`, `completed`, `failed`), exact decimal price, and update timestamp.
-  - `GET /api/v1/quotes/latest?pair=EUR/MXN` — returns the latest completed price and update timestamp for a currency pair.
-  - `GET /healthz` & `GET /readyz` — liveness and DB-backed readiness probes.
-  - `GET /openapi.yaml` & `GET /docs` — embedded OpenAPI 3.0.3 specification and Swagger UI.
-- **Financial Precision** — rates are decoded via `json.Number`, handled with `shopspring/decimal`, and stored as PostgreSQL `NUMERIC` without a fixed scale. JSON responses preserve fractional digits, including trailing zeros. For example, `0.000054417` stays `"0.000054417"`. Scientific notation is expanded to plain decimal.
-- **Durable Hybrid Background Processing** — pending jobs are persisted in PostgreSQL first, then woken immediately via a non-blocking Go channel alongside a periodic `FOR UPDATE SKIP LOCKED` fallback poller with lease-based crash recovery (`locked_until`) and exponential retry backoff for transient upstream errors.
-- **Two-Layer Idempotency (Configurable)**
-  - **Explicit `Idempotency-Key` header** — persisted in `idempotency_keys`; retrying with the same key and currency pair returns the original `update_id` (even after completion), while reusing a key for a different pair returns `409 Conflict`.
-  - **DB-backed in-flight deduplication (`INFLIGHT_DEDUP_ENABLED=true`)** — concurrent requests for a pair that already has a `pending`/`processing` update reuse that active `update_id` without spawning duplicate background jobs.
-- **Zero-Touch Startup** — Goose applies the embedded schema at startup. A PostgreSQL advisory lock serializes migrations when multiple instances start together.
-
----
-
-## Quote lifecycle
-
-Send a JSON object containing only `currency_pair` with `Content-Type: application/json`. Currency codes must contain three ASCII letters. The optional `Idempotency-Key` accepts up to 128 bytes of UTF-8. Reuse the same key when retrying after a timeout or lost connection.
-
-Poll the update ID until its status is `completed` or `failed`. The service accepts a rate only when both provider currencies match the requested pair. It records `updated_at` when it receives the rate and returns UTC timestamps with fractional seconds when available. Frankfurter publishes reference rates, so separate updates may return the same price. A failed refresh leaves the last successful quote available.
-
-Each claim increments an attempt counter. Only the active attempt can complete, retry or fail its job. A restart can repeat a provider request after a lease expires. Provider calls are bounded by `WORKER_MAX_ATTEMPTS`, including interrupted attempts. The worker retries temporary fetch and persistence errors with exponential backoff. A shutdown releases interrupted work immediately when attempts remain.
-
-Update history and idempotency keys are retained indefinitely so IDs and keys remain valid. Monitor table growth on long-running deployments. Any future cleanup policy must keep active jobs and the latest successful quote for each pair, and define how long clients can replay keys.
-
-## Architecture
-
-```text
-HTTP Client ──▶ chi Router & Handlers ──▶ QuoteService ──▶ PostgreSQL (quote_updates, idempotency_keys, latest_quotes)
-                                               │                        ▲
-                                               │ (non-blocking chan)    │ (FOR UPDATE SKIP LOCKED + poll fallback)
-                                               ▼                        │
-                                          Worker Pool ──────────────────┘
-                                               │
-                                               ▼
-                                      Frankfurter API (/v2/rate/{base}/{quote})
-```
-
-### Project Layout
-
-```text
-cmd/server/                 # Application entrypoint & graceful shutdown wiring
-internal/
-  config/                   # Environment configuration loader & validation
-  domain/                   # CurrencyPair validation, QuoteUpdate/LatestQuote models, errors
-  provider/                 # RateProvider interface & Frankfurter API v2 client
-  repository/postgres/      # pgxpool, embedded goose migrations, SQL queries & integration tests
-  service/                  # Business logic & idempotency orchestration
-  transport/http/           # chi router, JSON handlers, structured logging, OpenAPI/Swagger routes
-  worker/                   # Hybrid channel + DB-polled worker pool with retries & graceful stop
-migrations/                 # Embedded SQL schema migrations
-api/                        # Embedded OpenAPI 3.0.3 specification (openapi.yaml)
-```
-
----
-
-## Quick Start (Docker Compose)
-
-Start with an empty PostgreSQL database. Compose provisions one on the first run. No external API key is required.
-
-```bash
+```sh
 docker compose up --build
 ```
 
-The API will be available at `http://localhost:8080`, and interactive Swagger UI at `http://localhost:8080/docs`.
+Compose starts PostgreSQL and the API. On the first run, the service creates its tables in an empty database. Frankfurter requires no API key.
 
-Use `make docker-down` to stop the stack and retain the database. `make docker-reset` deletes the database volume.
+Try the API in [Swagger UI](http://localhost:8080/docs) or read the [OpenAPI spec](api/openapi.yaml) at `/openapi.yaml`. Use `/healthz` to check the process and `/readyz` to check database connectivity.
 
-### Example Walkthrough (`curl`)
+`make docker-down` stops the stack and keeps the database. `make docker-reset` deletes the database volume.
 
-1. **Request an asynchronous quote update** (optional `Idempotency-Key` header):
-   ```bash
-   curl -i -X POST http://localhost:8080/api/v1/quotes/updates \
-     -H "Content-Type: application/json" \
-     -H "Idempotency-Key: req-eur-mxn-001" \
-     -d '{"currency_pair": "EUR/MXN"}'
-   ```
-   Response (`202 Accepted`):
-   ```json
-   {
-     "id": "0195a1b2-7c8d-7000-8000-000000000001",
-     "currency_pair": "EUR/MXN",
-     "status": "pending",
-     "created_at": "2026-12-12T00:00:00Z"
-   }
-   ```
+## Request a quote
 
-2. **Fetch the quote by update ID** (after a moment for background completion):
-   ```bash
-   curl http://localhost:8080/api/v1/quotes/updates/0195a1b2-7c8d-7000-8000-000000000001
-   ```
-   Response (`200 OK`):
-   ```json
-   {
-     "id": "0195a1b2-7c8d-7000-8000-000000000001",
-     "currency_pair": "EUR/MXN",
-     "status": "completed",
-     "price": "21.517",
-     "updated_at": "2026-12-12T00:00:01Z",
-     "created_at": "2026-12-12T00:00:00Z"
-   }
-   ```
+The default currencies are USD, EUR and MXN. A pair such as `EUR/MXN` gives the price of one euro in Mexican pesos. Each code must contain three ASCII letters, and the currencies must differ.
 
-3. **Fetch the latest quote for a currency pair**:
-   ```bash
-   curl "http://localhost:8080/api/v1/quotes/latest?pair=EUR/MXN"
-   ```
-   Response (`200 OK`):
-   ```json
-   {
-     "id": "0195a1b2-7c8d-7000-8000-000000000001",
-     "currency_pair": "EUR/MXN",
-     "price": "21.517",
-     "updated_at": "2026-12-12T00:00:01Z"
-   }
-   ```
-
-4. **Test idempotency conflict (`409 Conflict`)**:
-   ```bash
-   curl -i -X POST http://localhost:8080/api/v1/quotes/updates \
-     -H "Content-Type: application/json" \
-     -H "Idempotency-Key: req-eur-mxn-001" \
-     -d '{"currency_pair": "USD/MXN"}'
-   ```
-
----
-
-## Local Development (Without Docker for App)
-
-1. Start PostgreSQL (e.g., `docker compose up -d postgres`).
-2. Export environment variables in the shell that starts the binary. This example uses the default Compose database.
-   ```bash
-   export DATABASE_URL="postgres://postgres:postgres@localhost:5432/quotes?sslmode=disable"
-   ```
-3. Build and run:
-   ```bash
-   make build
-   ./bin/exchange-rate-service
-   ```
-
----
-
-## Configuration
-
-Docker Compose reads `.env` for variable substitution. Set `HTTP_PORT` to change the published port (default 8080). The container listens on `:8080` and Swagger uses the origin where you opened `/docs`. PostgreSQL is available on the host at `127.0.0.1:${POSTGRES_PORT:-5432}`. Compose passes application overrides through to Go and builds its database URL from `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB`. For native runs, set `HTTP_ADDR` and `DATABASE_URL` directly.
-
-All timeouts must be positive. Keep `HTTP_REQUEST_TIMEOUT` below `HTTP_WRITE_TIMEOUT` to allow time for a JSON 503 response when a database operation times out. On shutdown, workers stop fetching and have up to five seconds to persist the result or release the job. HTTP requests drain concurrently. When `SHUTDOWN_TIMEOUT` expires, the server closes remaining connections and cancels their database work.
-
-The worker lease must exceed the provider timeout by more than five seconds to allow time for persistence. See [`.env.example`](.env.example).
-
-| Variable | Default | Description |
-|---|---|---|
-| `POSTGRES_PORT` | `5432` | Loopback port for PostgreSQL in Compose |
-| `HTTP_PORT` | `8080` | Host port published by Docker Compose (container listens on `:8080`) |
-| `HTTP_ADDR` | `:8080` | HTTP server listen address for native runs |
-| `HTTP_READ_TIMEOUT` | `5s` | HTTP read timeout |
-| `HTTP_REQUEST_TIMEOUT` | `5s` | Deadline for request handling, including database waits |
-| `HTTP_WRITE_TIMEOUT` | `10s` | HTTP write timeout |
-| `HTTP_IDLE_TIMEOUT` | `60s` | HTTP keep-alive idle timeout |
-| `SHUTDOWN_TIMEOUT` | `15s` | Graceful shutdown budget for HTTP + workers |
-| `LOG_LEVEL` | `info` | Structured JSON log level (`debug`, `info`, `warn`, `error`) |
-| `DATABASE_URL` | `postgres://postgres:postgres@localhost:5432/quotes?sslmode=disable` | PostgreSQL connection string |
-| `DB_MAX_CONNS` | `10` | Max connections in `pgxpool` |
-| `DB_MIN_CONNS` | `2` | Minimum connections in `pgxpool` |
-| `SUPPORTED_CURRENCIES` | `USD,EUR,MXN` | Comma-separated ISO-4217 currency allowlist |
-| `INFLIGHT_DEDUP_ENABLED` | `true` | Reuse active `pending`/`processing` update for the same pair |
-| `WORKER_COUNT` | `1` | Number of concurrent background worker goroutines |
-| `WORKER_POLL_INTERVAL` | `2s` | Fallback DB polling interval for due/recovered jobs |
-| `WORKER_LEASE_DURATION` | `30s` | Lease timeout before stuck `processing` jobs are reclaimed |
-| `WORKER_MAX_ATTEMPTS` | `3` | Maximum attempts before marking a job `failed` |
-| `WORKER_RETRY_BASE_DELAY` | `2s` | Base delay for exponential retry backoff on transient errors |
-| `FRANKFURTER_BASE_URL` | `https://api.frankfurter.dev` | External Frankfurter API base URL |
-| `FRANKFURTER_TIMEOUT` | `10s` | Upstream HTTP client timeout |
-
----
-
-## Testing
-
-### Unit Tests (with Race Detector)
-```bash
-make test-race
+```sh
+api=http://localhost:8080
+curl -i "$api/api/v1/quotes/updates" \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: req-eur-mxn-001' \
+  -d '{"currency_pair":"EUR/MXN"}'
 ```
 
-### PostgreSQL Integration Tests
-Set an explicit disposable PostgreSQL URL with permission to create schemas. Each test creates and drops its own schema. With the default Compose credentials, create the test database once before running the suite.
+The server accepts only the `currency_pair` field. It returns `202 Accepted` with an update ID and a `Location` header. Each response includes an `X-Request-ID` that you can look up in the server logs.
 
-```bash
+```json
+{
+  "id": "0195a1b2-7c8d-7000-8000-000000000001",
+  "currency_pair": "EUR/MXN",
+  "status": "pending",
+  "created_at": "2026-12-12T00:00:00Z"
+}
+```
+
+Use the path from your `Location` header in the first command. Poll while the status is `pending` or `processing`. The second command works independently of the refresh.
+
+```sh
+curl "$api/api/v1/quotes/updates/0195a1b2-7c8d-7000-8000-000000000001"
+curl "$api/api/v1/quotes/latest?pair=EUR/MXN"
+```
+
+A completed update includes the price and fetch time.
+
+```json
+{
+  "id": "0195a1b2-7c8d-7000-8000-000000000001",
+  "currency_pair": "EUR/MXN",
+  "status": "completed",
+  "price": "21.517",
+  "updated_at": "2026-12-12T00:00:01.123456Z",
+  "created_at": "2026-12-12T00:00:00Z"
+}
+```
+
+`updated_at` is the UTC time when the worker fetched the rate. Frankfurter publishes reference rates, so separate updates may return the same price. A `failed` update includes an error and leaves the last successful quote available. The latest endpoint returns `404` until the pair has a completed update.
+
+## Design decisions
+
+### Idempotency and in-flight deduplication
+
+The optional `Idempotency-Key` accepts up to 128 bytes of UTF-8. Reuse it after a timeout or lost connection. The same key and pair return the original ID even after the job completes or fails. Using that key for another pair returns `409 Conflict`. For a fresh rate after completion, use a new key or omit the header.
+
+In-flight deduplication applies even without a key. By default, requests for the same pair share one pending or processing job. Several keys can therefore point to one update. Set `INFLIGHT_DEDUP_ENABLED=false` to allow concurrent refreshes of a pair. Explicit keys still work.
+
+### At-least-once processing
+
+PostgreSQL holds both the queue and the quote history in `quote_updates`. The handler commits a new job before waking a worker through a Go channel. Workers also poll PostgreSQL, so they can pick up work after a missed notification or restart. A PostgreSQL advisory lock lets only one instance apply Goose migrations at a time.
+
+Workers use `FOR UPDATE SKIP LOCKED` to claim jobs without waiting on each other. A job can run more than once. If a worker fetches a rate and crashes before saving it, another worker can repeat the fetch after the lease expires. Each claim increments the attempt number. Only the current attempt can complete, reschedule or fail the job.
+
+Temporary failures use exponential backoff. Interrupted attempts count toward `WORKER_MAX_ATTEMPTS`. On shutdown, workers stop fetching and have up to five seconds to save a result or release a job for retry. HTTP requests drain concurrently. At the shutdown deadline the server closes remaining connections and cancels their database work.
+
+### Latest quote and decimal precision
+
+A worker accepts a rate only if both currencies match the request. It writes the price and fetch time in one update. A partial index on completed rows lets PostgreSQL find the newest fetch for a pair. If two fetch times match, the larger update ID wins. The index grows with completed history, and the service retains updates and idempotency keys indefinitely.
+
+The service reads rates as `json.Number`, uses `shopspring/decimal` in Go and stores prices as PostgreSQL `NUMERIC`. JSON responses use decimal strings to preserve fractional digits and trailing zeros, such as `"0.00005441700"`.
+
+## Local development
+
+To run the API on the host with Go 1.27 and the default Compose database, start PostgreSQL first.
+
+```sh
 docker compose up -d --wait postgres
-docker compose exec -T postgres createdb -U postgres quotes_test  # once
-TEST_DATABASE_URL="postgres://postgres:postgres@localhost:5432/quotes_test?sslmode=disable" make test-integration
+make build
+./bin/exchange-rate-service
+```
+
+See [`.env.example`](.env.example) for defaults. Compose reads `.env` and builds the database URL from `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB`. It publishes PostgreSQL on `127.0.0.1:5432` and the API on port `8080`. Override the host ports with `POSTGRES_PORT` and `HTTP_PORT`. For a native run, export `DATABASE_URL` and `HTTP_ADDR` in the shell if the defaults don't match your setup.
+
+Keep `HTTP_REQUEST_TIMEOUT` below `HTTP_WRITE_TIMEOUT` so the server has time to return a JSON 503 when a database wait times out. Set `SHUTDOWN_TIMEOUT` to at least five seconds. `WORKER_LEASE_DURATION` must exceed `FRANKFURTER_TIMEOUT` by more than five seconds to leave time for persistence.
+
+## Tests
+
+```sh
+go vet ./...
+make test-race
+make lint
+```
+
+`make lint` requires golangci-lint v2. [GitHub Actions](.github/workflows/ci.yml) runs these checks, builds the server and runs the integration tests against PostgreSQL 19.
+
+Use a disposable database that allows schema creation. Each integration test creates and drops its own schema. With the default Compose credentials, create `quotes_test` once.
+
+```sh
+docker compose up -d --wait postgres
+docker compose exec -T postgres createdb -U postgres quotes_test
+TEST_DATABASE_URL='postgres://postgres:postgres@127.0.0.1:5432/quotes_test?sslmode=disable' make test-integration
 ```
