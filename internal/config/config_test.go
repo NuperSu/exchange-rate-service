@@ -78,6 +78,26 @@ func TestValidateErrors(t *testing.T) {
 			name: "invalid db min conns",
 			env:  map[string]string{"DB_MAX_CONNS": "2", "DB_MIN_CONNS": "5"},
 		},
+		{
+			name: "zero http read timeout",
+			env:  map[string]string{"HTTP_READ_TIMEOUT": "0s"},
+		},
+		{
+			name: "negative http write timeout",
+			env:  map[string]string{"HTTP_WRITE_TIMEOUT": "-1s"},
+		},
+		{
+			name: "zero http idle timeout",
+			env:  map[string]string{"HTTP_IDLE_TIMEOUT": "0s"},
+		},
+		{
+			name: "zero shutdown timeout",
+			env:  map[string]string{"SHUTDOWN_TIMEOUT": "0s"},
+		},
+		{
+			name: "lease does not exceed provider timeout and persistence margin",
+			env:  map[string]string{"WORKER_LEASE_DURATION": "15s", "FRANKFURTER_TIMEOUT": "10s"},
+		},
 	}
 
 	for _, tc := range tests {

@@ -60,6 +60,18 @@ func (c *Config) Validate() error {
 	if strings.TrimSpace(c.HTTPAddr) == "" {
 		return fmt.Errorf("HTTP_ADDR must not be empty")
 	}
+	if c.HTTPReadTimeout <= 0 {
+		return fmt.Errorf("HTTP_READ_TIMEOUT must be > 0")
+	}
+	if c.HTTPWriteTimeout <= 0 {
+		return fmt.Errorf("HTTP_WRITE_TIMEOUT must be > 0")
+	}
+	if c.HTTPIdleTimeout <= 0 {
+		return fmt.Errorf("HTTP_IDLE_TIMEOUT must be > 0")
+	}
+	if c.ShutdownTimeout <= 0 {
+		return fmt.Errorf("SHUTDOWN_TIMEOUT must be > 0")
+	}
 	if strings.TrimSpace(c.DatabaseURL) == "" {
 		return fmt.Errorf("DATABASE_URL must not be empty")
 	}
@@ -89,6 +101,9 @@ func (c *Config) Validate() error {
 	}
 	if c.FrankfurterTimeout <= 0 {
 		return fmt.Errorf("FRANKFURTER_TIMEOUT must be > 0")
+	}
+	if c.WorkerLeaseDuration <= c.FrankfurterTimeout+5*time.Second {
+		return fmt.Errorf("WORKER_LEASE_DURATION must exceed FRANKFURTER_TIMEOUT by more than 5s")
 	}
 
 	seen := make(map[string]struct{}, len(c.SupportedCurrencies))
