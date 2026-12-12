@@ -45,12 +45,11 @@ func RunMigrations(ctx context.Context, pool *pgxpool.Pool) error {
 		_ = sqlDB.Close()
 	}()
 
-	goose.SetBaseFS(migrations.FS)
-	goose.SetLogger(goose.NopLogger())
-	if err := goose.SetDialect("postgres"); err != nil {
-		return fmt.Errorf("set goose dialect: %w", err)
+	provider, err := goose.NewProvider(goose.DialectPostgres, sqlDB, migrations.FS)
+	if err != nil {
+		return fmt.Errorf("create migration provider: %w", err)
 	}
-	if err := goose.UpContext(ctx, sqlDB, "."); err != nil {
+	if _, err := provider.Up(ctx); err != nil {
 		return fmt.Errorf("apply migrations: %w", err)
 	}
 

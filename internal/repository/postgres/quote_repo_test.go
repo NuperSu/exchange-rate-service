@@ -116,7 +116,6 @@ func TestIntegrationConcurrentIdempotencyKeyRace(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Add(workers)
 	for i := 0; i < workers; i++ {
-		i := i
 		go func() {
 			defer wg.Done()
 			// Disable in-flight dedup to specifically exercise the idempotency_keys primary-key race path.
