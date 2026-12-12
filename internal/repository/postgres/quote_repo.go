@@ -213,6 +213,7 @@ func (r *QuoteRepository) ClaimNextPending(ctx context.Context, leaseDuration ti
 func (r *QuoteRepository) CompleteUpdate(
 	ctx context.Context,
 	id uuid.UUID,
+	attempt int,
 	pair string,
 	price decimal.Decimal,
 	updatedAt time.Time,
@@ -232,14 +233,15 @@ func (r *QuoteRepository) CompleteUpdate(
 		    updated_at = $3,
 		    error_message = NULL,
 		    locked_until = NULL
-		WHERE id = $1
+		WHERE id = $1 AND status = 'processing' AND attempts = $4
 	`
-	tag, err := tx.Exec(ctx, updateJobSQL, id, price.String(), updatedAt.UTC())
+	priceText := price.StringFixed(max(0, -price.Exponent()))
+	tag, err := tx.Exec(ctx, updateJobSQL, id, priceText, updatedAt.UTC(), attempt)
 	if err != nil {
 		return fmt.Errorf("update quote job completed: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
-		return domain.ErrNotFound
+		return domain.ErrLeaseLost
 	}
 
 	const upsertLatestSQL = `
@@ -251,7 +253,7 @@ func (r *QuoteRepository) CompleteUpdate(
 		    updated_at = EXCLUDED.updated_at
 		WHERE EXCLUDED.updated_at >= latest_quotes.updated_at
 	`
-	if _, err := tx.Exec(ctx, upsertLatestSQL, pair, id, price.String(), updatedAt.UTC()); err != nil {
+	if _, err := tx.Exec(ctx, upsertLatestSQL, pair, id, priceText, updatedAt.UTC()); err != nil {
 		return fmt.Errorf("upsert latest quote: %w", err)
 	}
 
@@ -262,32 +264,40 @@ func (r *QuoteRepository) CompleteUpdate(
 }
 
 // ScheduleRetry puts a processing job back into pending with a future next_attempt_at.
-func (r *QuoteRepository) ScheduleRetry(ctx context.Context, id uuid.UUID, nextAttemptAt time.Time, errMsg string) error {
+func (r *QuoteRepository) ScheduleRetry(ctx context.Context, id uuid.UUID, attempt int, nextAttemptAt time.Time, errMsg string) error {
 	const query = `
 		UPDATE quote_updates
 		SET status = 'pending',
 		    next_attempt_at = $2,
 		    error_message = $3,
 		    locked_until = NULL
-		WHERE id = $1
+		WHERE id = $1 AND status = 'processing' AND attempts = $4
 	`
-	if _, err := r.pool.Exec(ctx, query, id, nextAttemptAt.UTC(), errMsg); err != nil {
+	tag, err := r.pool.Exec(ctx, query, id, nextAttemptAt.UTC(), errMsg, attempt)
+	if err != nil {
 		return fmt.Errorf("schedule retry: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrLeaseLost
 	}
 	return nil
 }
 
 // FailUpdate marks a job as permanently failed with an error description.
-func (r *QuoteRepository) FailUpdate(ctx context.Context, id uuid.UUID, errMsg string) error {
+func (r *QuoteRepository) FailUpdate(ctx context.Context, id uuid.UUID, attempt int, errMsg string) error {
 	const query = `
 		UPDATE quote_updates
 		SET status = 'failed',
 		    error_message = $2,
 		    locked_until = NULL
-		WHERE id = $1
+		WHERE id = $1 AND status = 'processing' AND attempts = $3
 	`
-	if _, err := r.pool.Exec(ctx, query, id, errMsg); err != nil {
+	tag, err := r.pool.Exec(ctx, query, id, errMsg, attempt)
+	if err != nil {
 		return fmt.Errorf("fail update: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrLeaseLost
 	}
 	return nil
 }

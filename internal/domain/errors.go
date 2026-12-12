@@ -3,6 +3,9 @@ package domain
 import "errors"
 
 var (
+	// ErrLeaseLost indicates the claimed processing attempt is no longer current.
+	ErrLeaseLost = errors.New("processing lease lost")
+
 	// ErrNotFound indicates a requested quote update or latest quote does not exist.
 	ErrNotFound = errors.New("not found")
 

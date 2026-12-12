@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -18,9 +19,9 @@ const persistShutdownTimeout = 5 * time.Second
 // JobStore defines the repository operations used by the background worker pool.
 type JobStore interface {
 	ClaimNextPending(ctx context.Context, leaseDuration time.Duration) (*domain.QuoteUpdate, error)
-	CompleteUpdate(ctx context.Context, id uuid.UUID, pair string, price decimal.Decimal, updatedAt time.Time) error
-	ScheduleRetry(ctx context.Context, id uuid.UUID, nextAttemptAt time.Time, errMsg string) error
-	FailUpdate(ctx context.Context, id uuid.UUID, errMsg string) error
+	CompleteUpdate(ctx context.Context, id uuid.UUID, attempt int, pair string, price decimal.Decimal, updatedAt time.Time) error
+	ScheduleRetry(ctx context.Context, id uuid.UUID, attempt int, nextAttemptAt time.Time, errMsg string) error
+	FailUpdate(ctx context.Context, id uuid.UUID, attempt int, errMsg string) error
 }
 
 // Config controls worker pool concurrency, polling, lease, and retry behavior.
@@ -159,49 +160,52 @@ func (p *Pool) processJob(ctx context.Context, workerID int, job domain.QuoteUpd
 		slog.Int("attempt", job.Attempts),
 	)
 
+	// A reclaimed lease still consumes its original attempt budget.
+	if job.Attempts > p.cfg.MaxAttempts {
+		p.persistFailure(ctx, log, job, false, "maximum attempts exhausted")
+		return
+	}
 	rate, err := p.provider.GetRate(ctx, job.BaseCurrency, job.QuoteCurrency)
 	if err == nil {
 		persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistShutdownTimeout)
-		defer cancel()
-
-		updatedAt := p.now().UTC()
-		if err := p.store.CompleteUpdate(persistCtx, job.ID, job.CurrencyPair, rate, updatedAt); err != nil {
-			log.Error("failed to persist completed quote update", slog.Any("error", err))
+		persistErr := p.store.CompleteUpdate(persistCtx, job.ID, job.Attempts, job.CurrencyPair, rate, p.now().UTC())
+		cancel()
+		if persistErr == nil {
+			log.Info("quote update completed", slog.String("price", rate.String()))
 			return
 		}
-		log.Info("quote update completed", slog.String("price", rate.String()))
+		if errors.Is(persistErr, domain.ErrLeaseLost) {
+			return
+		}
+		log.Error("failed to persist completed quote update", slog.Any("error", persistErr))
+		p.persistFailure(ctx, log, job, true, "could not persist quote update")
 		return
 	}
-
-	// If shutting down while fetching, release the job back to pending for immediate pickup on restart.
+	log.Warn("provider request failed", slog.Any("error", err))
 	if ctx.Err() != nil {
-		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistShutdownTimeout)
-		defer cancel()
-		if rErr := p.store.ScheduleRetry(releaseCtx, job.ID, p.now().UTC(), "worker shutting down"); rErr != nil {
-			log.Warn("failed to release job on shutdown", slog.Any("error", rErr))
-		}
+		p.persistFailure(ctx, log, job, true, "worker shutting down")
 		return
 	}
+	p.persistFailure(ctx, log, job, provider.IsTemporary(err), "rate provider request failed")
+}
 
-	if provider.IsTemporary(err) && job.Attempts < p.cfg.MaxAttempts {
-		delay := p.retryDelay(job.Attempts)
-		nextAttempt := p.now().UTC().Add(delay)
-		if sErr := p.store.ScheduleRetry(ctx, job.ID, nextAttempt, err.Error()); sErr != nil {
-			log.Error("failed to schedule retry", slog.Any("error", sErr))
-			return
+// Persist only service-owned messages; provider errors can contain private response data.
+func (p *Pool) persistFailure(ctx context.Context, log *slog.Logger, job domain.QuoteUpdate, retry bool, message string) {
+	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), persistShutdownTimeout)
+	defer cancel()
+	var err error
+	if retry && job.Attempts < p.cfg.MaxAttempts {
+		next := p.now().UTC()
+		if ctx.Err() == nil {
+			next = next.Add(p.retryDelay(job.Attempts))
 		}
-		log.Warn("temporary provider error; scheduled retry",
-			slog.Duration("retry_delay", delay),
-			slog.Any("error", err),
-		)
-		return
+		err = p.store.ScheduleRetry(persistCtx, job.ID, job.Attempts, next, message)
+	} else {
+		err = p.store.FailUpdate(persistCtx, job.ID, job.Attempts, message)
 	}
-
-	if fErr := p.store.FailUpdate(ctx, job.ID, err.Error()); fErr != nil {
-		log.Error("failed to mark quote update as failed", slog.Any("error", fErr))
-		return
+	if err != nil && !errors.Is(err, domain.ErrLeaseLost) {
+		log.Error("failed to persist job failure", slog.Any("error", err))
 	}
-	log.Error("quote update failed permanently", slog.Any("error", err))
 }
 
 func (p *Pool) retryDelay(attempt int) time.Duration {
