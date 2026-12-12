@@ -152,6 +152,25 @@ func TestCreateQuoteUpdateErrors(t *testing.T) {
 	}
 }
 
+func TestCreateQuoteUpdateBodyLimit(t *testing.T) {
+	svc := &stubQuoteService{requestUpdateFn: func(context.Context, string, string) (domain.QuoteUpdate, error) {
+		t.Fatal("service called for oversized request")
+		return domain.QuoteUpdate{}, nil
+	}}
+	router := NewRouter(NewHandler(svc, stubReadiness{}, testLogger()), testLogger())
+	body := `{"currency_pair":"EUR/MXN"}` + strings.Repeat(" ", maxRequestBodyBytes)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/quotes/updates", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want 413 (body: %s)", rec.Code, rec.Body.String())
+	}
+	var got errorEnvelope
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got.Error.Code != "PAYLOAD_TOO_LARGE" {
+		t.Fatalf("response = %s, want PAYLOAD_TOO_LARGE JSON", rec.Body.String())
+	}
+}
+
 func TestGetQuoteByID(t *testing.T) {
 	now := time.Date(2026, 12, 12, 0, 0, 1, 0, time.UTC)
 	price := decimal.RequireFromString("21.4523")
@@ -211,6 +230,20 @@ func TestGetQuoteByID(t *testing.T) {
 			t.Errorf("status = %d, want 404", rec.Code)
 		}
 	})
+}
+
+func TestFailedQuoteResponseHidesStoredError(t *testing.T) {
+	privateError := "provider response exposed internal details"
+	resp := toQuoteUpdateResponse(domain.QuoteUpdate{
+		ID:           uuid.New(),
+		CurrencyPair: "EUR/MXN",
+		Status:       domain.StatusFailed,
+		ErrorMessage: &privateError,
+		CreatedAt:    time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC),
+	})
+	if resp.Error == nil || *resp.Error != "quote update failed" {
+		t.Fatalf("error = %v, want generic failure message", resp.Error)
+	}
 }
 
 func TestGetLatestQuote(t *testing.T) {
@@ -304,6 +337,22 @@ func TestHealthAndDocsEndpoints(t *testing.T) {
 		router.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "SwaggerUIBundle") {
 			t.Errorf("unexpected docs response: status=%d", rec.Code)
+		}
+	})
+
+	t.Run("unknown path returns JSON 404", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/missing", nil))
+		if rec.Code != http.StatusNotFound || !strings.Contains(rec.Header().Get("Content-Type"), "application/json") {
+			t.Fatalf("status=%d content-type=%q", rec.Code, rec.Header().Get("Content-Type"))
+		}
+	})
+
+	t.Run("wrong method returns JSON 405", func(t *testing.T) {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/v1/quotes/latest", nil))
+		if rec.Code != http.StatusMethodNotAllowed || !strings.Contains(rec.Header().Get("Content-Type"), "application/json") {
+			t.Fatalf("status=%d content-type=%q", rec.Code, rec.Header().Get("Content-Type"))
 		}
 	})
 }

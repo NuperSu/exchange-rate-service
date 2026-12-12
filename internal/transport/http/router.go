@@ -17,7 +17,6 @@ func NewRouter(h *Handler, logger *slog.Logger) http.Handler {
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
 	r.Use(requestLoggerMiddleware(logger))
 	r.Use(middleware.Recoverer)
 
@@ -30,6 +29,12 @@ func NewRouter(h *Handler, logger *slog.Logger) http.Handler {
 		r.Post("/updates", h.CreateQuoteUpdate)
 		r.Get("/updates/{id}", h.GetQuoteByID)
 		r.Get("/latest", h.GetLatestQuote)
+	})
+	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {
+		h.writeError(w, http.StatusNotFound, "NOT_FOUND", "resource was not found")
+	})
+	r.MethodNotAllowed(func(w http.ResponseWriter, _ *http.Request) {
+		h.writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "method is not allowed for this resource")
 	})
 
 	return r

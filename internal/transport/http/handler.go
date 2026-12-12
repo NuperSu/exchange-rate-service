@@ -23,6 +23,8 @@ const (
 	readyCheckTimeout   = 3 * time.Second
 )
 
+var errRequestBodyTooLarge = errors.New("request body exceeds the 64 KiB limit")
+
 // QuoteService defines the application operations used by HTTP handlers.
 type QuoteService interface {
 	RequestUpdate(ctx context.Context, rawPair, rawIdempotencyKey string) (domain.QuoteUpdate, error)
@@ -88,6 +90,10 @@ type errorDetail struct {
 func (h *Handler) CreateQuoteUpdate(w http.ResponseWriter, r *http.Request) {
 	var req createQuoteUpdateRequest
 	if err := decodeJSONBody(r, &req); err != nil {
+		if errors.Is(err, errRequestBodyTooLarge) {
+			h.writeError(w, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "request body exceeds the 64 KiB limit")
+			return
+		}
 		h.writeError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
 		return
 	}
@@ -182,7 +188,7 @@ const swaggerUIHTML = `<!DOCTYPE html>
   <script>
     window.onload = function () {
       SwaggerUIBundle({
-        url: "/openapi.yaml",
+        url: "openapi.yaml",
         dom_id: "#swagger-ui"
       });
     };
@@ -234,13 +240,21 @@ func (h *Handler) writeJSON(w http.ResponseWriter, status int, payload any) {
 }
 
 func decodeJSONBody(r *http.Request, dst any) error {
-	dec := json.NewDecoder(io.LimitReader(r.Body, maxRequestBodyBytes))
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxRequestBodyBytes))
 	dec.DisallowUnknownFields()
 
 	if err := dec.Decode(dst); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			return errRequestBodyTooLarge
+		}
 		return errors.New("request body must be valid JSON")
 	}
 	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			return errRequestBodyTooLarge
+		}
 		return errors.New("request body must contain a single JSON object")
 	}
 	return nil
@@ -261,8 +275,9 @@ func toQuoteUpdateResponse(u domain.QuoteUpdate) quoteUpdateResponse {
 		ts := u.UpdatedAt.UTC().Format(time.RFC3339)
 		resp.UpdatedAt = &ts
 	}
-	if u.Status == domain.StatusFailed && u.ErrorMessage != nil {
-		resp.Error = u.ErrorMessage
+	if u.Status == domain.StatusFailed {
+		message := "quote update failed"
+		resp.Error = &message
 	}
 	return resp
 }

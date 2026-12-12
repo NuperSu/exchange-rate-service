@@ -8,8 +8,8 @@ info:
     Clients request a quote update via `POST /api/v1/quotes/updates`, immediately receiving an update ID (`202 Accepted`),
     while a background worker fetches and persists the latest rate asynchronously.
 servers:
-  - url: http://localhost:8080
-    description: Local development server
+  - url: /
+    description: Current server origin
 tags:
   - name: Quotes
     description: Asynchronous currency quote updates and queries
@@ -60,6 +60,16 @@ paths:
                 error:
                   code: UNSUPPORTED_CURRENCY
                   message: 'unsupported currency: GBP is not supported (allowed: EUR, MXN, USD)'
+        '413':
+          description: Request body exceeds the 64 KiB limit
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: PAYLOAD_TOO_LARGE
+                  message: request body exceeds the 64 KiB limit
         '409':
           description: Idempotency-Key was already used for a different currency pair
           content:
@@ -106,7 +116,7 @@ paths:
                 id: 0195a1b2-7c8d-7000-8000-000000000001
                 currency_pair: EUR/MXN
                 status: completed
-                price: '21.51700000'
+                price: '21.517'
                 updated_at: '2026-12-12T00:00:01Z'
                 created_at: '2026-12-12T00:00:00Z'
         '400':
@@ -266,8 +276,8 @@ components:
           example: completed
         price:
           type: string
-          description: Exact decimal exchange rate (present when status is completed)
-          example: '21.51700000'
+          description: Exact decimal exchange rate as returned by the provider, preserving its decimal scale (present when status is completed)
+          example: '21.517'
         updated_at:
           type: string
           format: date-time
@@ -275,7 +285,7 @@ components:
           example: '2026-12-12T00:00:01Z'
         error:
           type: string
-          description: Failure reason (present when status is failed)
+          description: Generic failure message (present when status is failed)
         created_at:
           type: string
           format: date-time
@@ -298,8 +308,8 @@ components:
           example: EUR/MXN
         price:
           type: string
-          description: Exact decimal exchange rate
-          example: '21.51700000'
+          description: Exact decimal exchange rate as returned by the provider, preserving its decimal scale
+          example: '21.517'
         updated_at:
           type: string
           format: date-time
