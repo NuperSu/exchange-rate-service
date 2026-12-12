@@ -16,7 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
 
-	"currency-rate-display/internal/domain"
+	"exchange-rate-service/internal/domain"
 )
 
 type stubQuoteService struct {

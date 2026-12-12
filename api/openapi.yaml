@@ -1,6 +1,6 @@
 openapi: 3.0.3
 info:
-  title: Currency Rate Quote Service API
+  title: Exchange Rate Service API
   version: 1.0.0
   description: |
     Asynchronous currency exchange rate quote service backed by PostgreSQL and the Frankfurter API.

@@ -59,7 +59,7 @@ func (c *FrankfurterClient) GetRate(ctx context.Context, base, quote string) (de
 		}
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "currency-rate-display/1.0")
+	req.Header.Set("User-Agent", "exchange-rate-service/1.0")
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {

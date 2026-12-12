@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shopspring/decimal"
 
-	"currency-rate-display/internal/domain"
+	"exchange-rate-service/internal/domain"
 )
 
 // QuoteRepository provides PostgreSQL persistence for quote updates, idempotency keys, and latest quotes.

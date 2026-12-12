@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 
-	"currency-rate-display/migrations"
+	"exchange-rate-service/migrations"
 )
 
 // NewPool creates and verifies a PostgreSQL connection pool.

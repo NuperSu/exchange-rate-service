@@ -1,4 +1,4 @@
-# Currency Rate Quote Service
+# Exchange Rate Service
 
 An asynchronous currency exchange rate quote service written in **Go**, backed by **PostgreSQL**, and fetching reference rates from the **Frankfurter API** (`https://api.frankfurter.dev` — no API key required).
 
@@ -139,7 +139,7 @@ Use `make docker-down` to stop the stack and retain the database. `make docker-r
 3. Build and run:
    ```bash
    make build
-   ./bin/currency-rate-service
+   ./bin/exchange-rate-service
    ```
 
 ---

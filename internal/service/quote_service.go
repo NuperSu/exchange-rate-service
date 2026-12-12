@@ -8,7 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"currency-rate-display/internal/domain"
+	"exchange-rate-service/internal/domain"
 )
 
 const maxIdempotencyKeyLen = 128

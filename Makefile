@@ -1,6 +1,6 @@
 .PHONY: build run test test-race test-integration lint docker-up docker-down docker-reset clean
 
-APP_NAME := currency-rate-service
+APP_NAME := exchange-rate-service
 BIN_DIR := bin
 
 build:

@@ -10,8 +10,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
 
-	"currency-rate-display/internal/domain"
-	"currency-rate-display/internal/provider"
+	"exchange-rate-service/internal/domain"
+	"exchange-rate-service/internal/provider"
 )
 
 const persistShutdownTimeout = 5 * time.Second

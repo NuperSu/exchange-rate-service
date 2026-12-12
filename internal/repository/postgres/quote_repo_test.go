@@ -14,7 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shopspring/decimal"
 
-	"currency-rate-display/internal/domain"
+	"exchange-rate-service/internal/domain"
 )
 
 func setupTestRepo(t *testing.T) (*QuoteRepository, *pgxpool.Pool) {

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"currency-rate-display/internal/domain"
+	"exchange-rate-service/internal/domain"
 	"github.com/shopspring/decimal"
 )
 

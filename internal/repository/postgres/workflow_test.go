@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"currency-rate-display/internal/domain"
-	"currency-rate-display/internal/provider"
-	"currency-rate-display/internal/service"
-	httptransport "currency-rate-display/internal/transport/http"
-	"currency-rate-display/internal/worker"
+	"exchange-rate-service/internal/domain"
+	"exchange-rate-service/internal/provider"
+	"exchange-rate-service/internal/service"
+	httptransport "exchange-rate-service/internal/transport/http"
+	"exchange-rate-service/internal/worker"
 )
 
 func TestIntegrationHTTPWorkerRestart(t *testing.T) {

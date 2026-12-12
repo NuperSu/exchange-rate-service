@@ -1,4 +1,4 @@
-module currency-rate-display
+module exchange-rate-service
 
 go 1.27
 

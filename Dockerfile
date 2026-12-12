@@ -8,7 +8,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/currency-rate-service ./cmd/server
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/exchange-rate-service ./cmd/server
 
 FROM alpine:3.25
 
@@ -16,9 +16,9 @@ RUN apk add --no-cache ca-certificates tzdata \
     && adduser -D -H -u 10001 appuser
 
 WORKDIR /app
-COPY --from=builder /out/currency-rate-service /app/currency-rate-service
+COPY --from=builder /out/exchange-rate-service /app/exchange-rate-service
 
 USER appuser
 EXPOSE 8080
 
-ENTRYPOINT ["/app/currency-rate-service"]
+ENTRYPOINT ["/app/exchange-rate-service"]
