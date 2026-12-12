@@ -124,3 +124,38 @@ func TestFrankfurterClientGetRate(t *testing.T) {
 		})
 	}
 }
+
+func TestInterruptedResponseIsTemporary(t *testing.T) {
+	for _, stall := range []bool{true, false} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			_, _ = w.Write([]byte(`{"rate":`))
+			w.(http.Flusher).Flush()
+			if stall {
+				<-r.Context().Done()
+			}
+		}))
+		_, err := NewFrankfurterClient(srv.URL, 250*time.Millisecond).GetRate(context.Background(), "EUR", "USD")
+		srv.Close()
+		if !IsTemporary(err) {
+			t.Fatalf("stall=%v: expected temporary error, got %v", stall, err)
+		}
+	}
+}
+
+func TestRateScaleAndRange(t *testing.T) {
+	for _, raw := range []string{"0.00005441700", "1e-16384", "1e131072"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"rate":` + raw + `}`))
+		}))
+		rate, err := NewFrankfurterClient(srv.URL, time.Second).GetRate(context.Background(), "IDR", "USD")
+		srv.Close()
+		if raw == "0.00005441700" {
+			if err != nil || rate.Exponent() != -11 || rate.String() != "0.000054417" {
+				t.Fatalf("rate=%v err=%v", rate, err)
+			}
+		} else if err == nil || IsTemporary(err) {
+			t.Fatalf("expected permanent range error for %s", raw)
+		}
+	}
+}

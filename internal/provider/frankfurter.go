@@ -87,16 +87,16 @@ func (c *FrankfurterClient) GetRate(ctx context.Context, base, quote string) (de
 		}
 	}
 
-	dec := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes))
-	dec.UseNumber()
-
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil {
+		return decimal.Zero, &Error{Temporary: ctx.Err() == nil, Message: "read response body", Err: err}
+	}
+	if len(body) > maxResponseBytes {
+		return decimal.Zero, &Error{Message: "response body exceeds size limit"}
+	}
 	var payload frankfurterRateResponse
-	if err := dec.Decode(&payload); err != nil {
-		return decimal.Zero, &Error{
-			Temporary: false,
-			Message:   "decode response json",
-			Err:       err,
-		}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return decimal.Zero, &Error{Message: "decode response json", Err: err}
 	}
 
 	if payload.Base != "" && !strings.EqualFold(payload.Base, base) {
@@ -127,6 +127,10 @@ func (c *FrankfurterClient) GetRate(ctx context.Context, base, quote string) (de
 			Message:   fmt.Sprintf("invalid decimal rate %q", rateStr),
 			Err:       err,
 		}
+	}
+	// Check PostgreSQL NUMERIC limits before expanding scientific notation.
+	if rate.Exponent() < -16383 || int64(rate.NumDigits())+int64(rate.Exponent()) > 131072 {
+		return decimal.Zero, &Error{Message: "rate exceeds PostgreSQL numeric range"}
 	}
 	if !rate.IsPositive() {
 		return decimal.Zero, &Error{
