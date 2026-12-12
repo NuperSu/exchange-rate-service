@@ -2,9 +2,8 @@ package main
 
 import (
 	"context"
-	"errors"
 	"log/slog"
-	"net/http"
+	"net"
 	"os"
 	"os/signal"
 	"syscall"
@@ -67,64 +66,20 @@ func run() error {
 	handler := httptransport.NewHandler(quoteSvc, repo, logger)
 	router := httptransport.NewRouter(handler)
 
-	srv := &http.Server{
-		Addr:         cfg.HTTPAddr,
-		Handler:      router,
-		ReadTimeout:  cfg.HTTPReadTimeout,
-		WriteTimeout: cfg.HTTPWriteTimeout,
-		IdleTimeout:  cfg.HTTPIdleTimeout,
+	listener, err := net.Listen("tcp", cfg.HTTPAddr)
+	if err != nil {
+		return err
 	}
+	logger.Info("HTTP server listening",
+		slog.String("addr", listener.Addr().String()),
+		slog.Any("supported_currencies", validator.Supported()),
+		slog.Bool("inflight_dedup_enabled", cfg.InFlightDedupEnabled),
+	)
 
-	workerCtx, cancelWorkers := context.WithCancel(context.Background())
-	workerPool.Start(workerCtx)
-
-	serverErrCh := make(chan error, 1)
-	go func() {
-		logger.Info("HTTP server listening",
-			slog.String("addr", cfg.HTTPAddr),
-			slog.Any("supported_currencies", validator.Supported()),
-			slog.Bool("inflight_dedup_enabled", cfg.InFlightDedupEnabled),
-			slog.Int("worker_count", cfg.WorkerCount),
-		)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			serverErrCh <- err
-		}
-		close(serverErrCh)
-	}()
-
-	var runErr error
-	select {
-	case err := <-serverErrCh:
-		runErr = err
-	case <-rootCtx.Done():
-		logger.Info("shutdown signal received")
-	}
-
-	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
-	defer cancelShutdown()
-
-	logger.Info("shutting down HTTP server")
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		logger.Error("HTTP server shutdown error", slog.Any("error", err))
-		if runErr == nil {
-			runErr = err
-		}
-	}
-
-	logger.Info("stopping background workers")
-	cancelWorkers()
-	workersDone := make(chan struct{})
-	go func() {
-		workerPool.Wait()
-		close(workersDone)
-	}()
-
-	select {
-	case <-workersDone:
-		logger.Info("background workers stopped cleanly")
-	case <-shutdownCtx.Done():
-		logger.Warn("timed out waiting for background workers to exit")
-	}
-
-	return runErr
+	// Stop fetching as soon as shutdown starts so workers can persist while HTTP drains.
+	workerPool.Start(rootCtx)
+	err = httptransport.Serve(rootCtx, listener, router, cfg)
+	stopSignals()
+	workerPool.Wait()
+	return err
 }

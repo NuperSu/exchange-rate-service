@@ -11,6 +11,7 @@ import (
 var allConfigEnvKeys = []string{
 	"HTTP_ADDR",
 	"HTTP_READ_TIMEOUT",
+	"HTTP_REQUEST_TIMEOUT",
 	"HTTP_WRITE_TIMEOUT",
 	"HTTP_IDLE_TIMEOUT",
 	"SHUTDOWN_TIMEOUT",
@@ -128,6 +129,14 @@ func TestValidateErrors(t *testing.T) {
 		{
 			name: "zero http read timeout",
 			env:  map[string]string{"HTTP_READ_TIMEOUT": "0s"},
+		},
+		{
+			name: "zero request timeout",
+			env:  map[string]string{"HTTP_REQUEST_TIMEOUT": "0s"},
+		},
+		{
+			name: "no time left to write response",
+			env:  map[string]string{"HTTP_REQUEST_TIMEOUT": "10s", "HTTP_WRITE_TIMEOUT": "10s"},
 		},
 		{
 			name: "negative http write timeout",

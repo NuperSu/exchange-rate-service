@@ -212,6 +212,9 @@ func (h *Handler) SwaggerUI(w http.ResponseWriter, _ *http.Request) {
 
 func (h *Handler) handleDomainError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, context.Canceled):
+		// The client disconnected or shutdown closed the connection.
+		return
 	case errors.Is(err, context.DeadlineExceeded):
 		h.writeError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "request deadline exceeded")
 	case errors.Is(err, domain.ErrInvalidCurrencyPair):

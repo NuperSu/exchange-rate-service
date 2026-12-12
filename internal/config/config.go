@@ -16,11 +16,12 @@ import (
 // Config holds all runtime configuration loaded from environment variables.
 type Config struct {
 	// HTTP server
-	HTTPAddr         string        `env:"HTTP_ADDR" envDefault:":8080"`
-	HTTPReadTimeout  time.Duration `env:"HTTP_READ_TIMEOUT" envDefault:"5s"`
-	HTTPWriteTimeout time.Duration `env:"HTTP_WRITE_TIMEOUT" envDefault:"10s"`
-	HTTPIdleTimeout  time.Duration `env:"HTTP_IDLE_TIMEOUT" envDefault:"60s"`
-	ShutdownTimeout  time.Duration `env:"SHUTDOWN_TIMEOUT" envDefault:"15s"`
+	HTTPAddr           string        `env:"HTTP_ADDR" envDefault:":8080"`
+	HTTPReadTimeout    time.Duration `env:"HTTP_READ_TIMEOUT" envDefault:"5s"`
+	HTTPRequestTimeout time.Duration `env:"HTTP_REQUEST_TIMEOUT" envDefault:"5s"`
+	HTTPWriteTimeout   time.Duration `env:"HTTP_WRITE_TIMEOUT" envDefault:"10s"`
+	HTTPIdleTimeout    time.Duration `env:"HTTP_IDLE_TIMEOUT" envDefault:"60s"`
+	ShutdownTimeout    time.Duration `env:"SHUTDOWN_TIMEOUT" envDefault:"15s"`
 
 	// Logging
 	LogLevel LogLevel `env:"LOG_LEVEL" envDefault:"info"`
@@ -79,8 +80,8 @@ func (c *Config) Validate() error {
 	if c.HTTPReadTimeout <= 0 {
 		return fmt.Errorf("HTTP_READ_TIMEOUT must be > 0")
 	}
-	if c.HTTPWriteTimeout <= 0 {
-		return fmt.Errorf("HTTP_WRITE_TIMEOUT must be > 0")
+	if c.HTTPRequestTimeout <= 0 || c.HTTPRequestTimeout >= c.HTTPWriteTimeout {
+		return fmt.Errorf("HTTP_REQUEST_TIMEOUT must be positive and less than HTTP_WRITE_TIMEOUT")
 	}
 	if c.HTTPIdleTimeout <= 0 {
 		return fmt.Errorf("HTTP_IDLE_TIMEOUT must be > 0")

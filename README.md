@@ -15,13 +15,15 @@ An asynchronous currency exchange rate quote service written in **Go**, backed b
 - **Two-Layer Idempotency (Configurable)**
   - **Explicit `Idempotency-Key` header** — persisted in `idempotency_keys`; retrying with the same key and currency pair returns the original `update_id` (even after completion), while reusing a key for a different pair returns `409 Conflict`.
   - **DB-backed in-flight deduplication (`INFLIGHT_DEDUP_ENABLED=true`)** — concurrent requests for a pair that already has a `pending`/`processing` update reuse that active `update_id` without spawning duplicate background jobs.
-- **Zero-Touch Startup** — SQL migrations (`goose`) are embedded in the binary and applied automatically on boot.
+- **Zero-Touch Startup** — Goose applies the embedded schema at startup. A PostgreSQL advisory lock serializes migrations when multiple instances start together.
 
 ---
 
 ## Quote lifecycle
 
-Poll the update ID until its status is `completed` or `failed`. The service records `updated_at` when it receives the rate, in UTC. Frankfurter publishes reference rates, so separate updates may return the same price. A failed refresh leaves the last successful quote available.
+Send a JSON object containing only `currency_pair` with `Content-Type: application/json`. Currency codes must contain three ASCII letters. The optional `Idempotency-Key` accepts up to 128 bytes of UTF-8. Reuse the same key when retrying after a timeout or lost connection.
+
+Poll the update ID until its status is `completed` or `failed`. The service accepts a rate only when both provider currencies match the requested pair. It records `updated_at` when it receives the rate and returns UTC timestamps with fractional seconds when available. Frankfurter publishes reference rates, so separate updates may return the same price. A failed refresh leaves the last successful quote available.
 
 Each claim increments an attempt counter. Only the active attempt can complete, retry or fail its job. A restart can repeat a provider request after a lease expires. Provider calls are bounded by `WORKER_MAX_ATTEMPTS`, including interrupted attempts. The worker retries temporary fetch and persistence errors with exponential backoff. A shutdown releases interrupted work immediately when attempts remain.
 
@@ -60,7 +62,7 @@ api/                        # Embedded OpenAPI 3.0.3 specification (openapi.yaml
 
 ## Quick Start (Docker Compose)
 
-No external API keys or manual database setup are required.
+Start with an empty PostgreSQL database. Compose provisions one on the first run. No external API key is required.
 
 ```bash
 docker compose up --build
@@ -148,7 +150,9 @@ Use `make docker-down` to stop the stack and retain the database. `make docker-r
 
 Docker Compose reads `.env` for variable substitution. Set `HTTP_PORT` to change the published port (default 8080). The container listens on `:8080` and Swagger uses the origin where you opened `/docs`. PostgreSQL is available on the host at `127.0.0.1:${POSTGRES_PORT:-5432}`. Compose passes application overrides through to Go and builds its database URL from `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB`. For native runs, set `HTTP_ADDR` and `DATABASE_URL` directly.
 
-All timeouts must be positive. The worker lease must exceed the provider timeout by more than five seconds to allow time for persistence. See [`.env.example`](.env.example).
+All timeouts must be positive. Keep `HTTP_REQUEST_TIMEOUT` below `HTTP_WRITE_TIMEOUT` to allow time for a JSON 503 response when a database operation times out. On shutdown, workers stop fetching and have up to five seconds to persist the result or release the job. HTTP requests drain concurrently. When `SHUTDOWN_TIMEOUT` expires, the server closes remaining connections and cancels their database work.
+
+The worker lease must exceed the provider timeout by more than five seconds to allow time for persistence. See [`.env.example`](.env.example).
 
 | Variable | Default | Description |
 |---|---|---|
@@ -156,6 +160,7 @@ All timeouts must be positive. The worker lease must exceed the provider timeout
 | `HTTP_PORT` | `8080` | Host port published by Docker Compose (container listens on `:8080`) |
 | `HTTP_ADDR` | `:8080` | HTTP server listen address for native runs |
 | `HTTP_READ_TIMEOUT` | `5s` | HTTP read timeout |
+| `HTTP_REQUEST_TIMEOUT` | `5s` | Deadline for request handling, including database waits |
 | `HTTP_WRITE_TIMEOUT` | `10s` | HTTP write timeout |
 | `HTTP_IDLE_TIMEOUT` | `60s` | HTTP keep-alive idle timeout |
 | `SHUTDOWN_TIMEOUT` | `15s` | Graceful shutdown budget for HTTP + workers |
