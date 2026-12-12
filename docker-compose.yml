@@ -6,7 +6,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
       POSTGRES_DB: ${POSTGRES_DB:-quotes}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql
     healthcheck:
@@ -16,6 +16,7 @@ services:
       retries: 10
 
   app:
+    stop_grace_period: ${SHUTDOWN_TIMEOUT:-15s}
     build:
       context: .
       dockerfile: Dockerfile
@@ -25,24 +26,23 @@ services:
     ports:
       - "${HTTP_PORT:-8080}:8080"
     environment:
-      HTTP_ADDR: ":8080"
-      HTTP_READ_TIMEOUT: ${HTTP_READ_TIMEOUT:-5s}
-      HTTP_WRITE_TIMEOUT: ${HTTP_WRITE_TIMEOUT:-10s}
-      HTTP_IDLE_TIMEOUT: ${HTTP_IDLE_TIMEOUT:-60s}
-      SHUTDOWN_TIMEOUT: ${SHUTDOWN_TIMEOUT:-15s}
-      LOG_LEVEL: ${LOG_LEVEL:-info}
+      HTTP_READ_TIMEOUT:
+      HTTP_WRITE_TIMEOUT:
+      HTTP_IDLE_TIMEOUT:
+      SHUTDOWN_TIMEOUT:
+      LOG_LEVEL:
       DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-quotes}?sslmode=disable
-      DB_MAX_CONNS: ${DB_MAX_CONNS:-10}
-      DB_MIN_CONNS: ${DB_MIN_CONNS:-2}
-      SUPPORTED_CURRENCIES: ${SUPPORTED_CURRENCIES:-USD,EUR,MXN}
-      INFLIGHT_DEDUP_ENABLED: ${INFLIGHT_DEDUP_ENABLED:-true}
-      WORKER_COUNT: ${WORKER_COUNT:-1}
-      WORKER_POLL_INTERVAL: ${WORKER_POLL_INTERVAL:-2s}
-      WORKER_LEASE_DURATION: ${WORKER_LEASE_DURATION:-30s}
-      WORKER_MAX_ATTEMPTS: ${WORKER_MAX_ATTEMPTS:-3}
-      WORKER_RETRY_BASE_DELAY: ${WORKER_RETRY_BASE_DELAY:-2s}
-      FRANKFURTER_BASE_URL: ${FRANKFURTER_BASE_URL:-https://api.frankfurter.dev}
-      FRANKFURTER_TIMEOUT: ${FRANKFURTER_TIMEOUT:-10s}
+      DB_MAX_CONNS:
+      DB_MIN_CONNS:
+      SUPPORTED_CURRENCIES:
+      INFLIGHT_DEDUP_ENABLED:
+      WORKER_COUNT:
+      WORKER_POLL_INTERVAL:
+      WORKER_LEASE_DURATION:
+      WORKER_MAX_ATTEMPTS:
+      WORKER_RETRY_BASE_DELAY:
+      FRANKFURTER_BASE_URL:
+      FRANKFURTER_TIMEOUT:
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/readyz >/dev/null 2>&1"]
       interval: 5s

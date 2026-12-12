@@ -146,12 +146,13 @@ Use `make docker-down` to stop the stack and retain the database. `make docker-r
 
 ## Configuration
 
-Docker Compose reads `.env` for variable substitution. Set `HTTP_PORT` to change the published port (default 8080). The container listens on `:8080` and Swagger uses the origin where you opened `/docs`. Compose builds its database URL from `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB`. For native runs, set `HTTP_ADDR` and `DATABASE_URL` directly.
+Docker Compose reads `.env` for variable substitution. Set `HTTP_PORT` to change the published port (default 8080). The container listens on `:8080` and Swagger uses the origin where you opened `/docs`. PostgreSQL is available on the host at `127.0.0.1:${POSTGRES_PORT:-5432}`. Compose passes application overrides through to Go and builds its database URL from `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB`. For native runs, set `HTTP_ADDR` and `DATABASE_URL` directly.
 
 All timeouts must be positive. The worker lease must exceed the provider timeout by more than five seconds to allow time for persistence. See [`.env.example`](.env.example).
 
 | Variable | Default | Description |
 |---|---|---|
+| `POSTGRES_PORT` | `5432` | Loopback port for PostgreSQL in Compose |
 | `HTTP_PORT` | `8080` | Host port published by Docker Compose (container listens on `:8080`) |
 | `HTTP_ADDR` | `:8080` | HTTP server listen address for native runs |
 | `HTTP_READ_TIMEOUT` | `5s` | HTTP read timeout |
