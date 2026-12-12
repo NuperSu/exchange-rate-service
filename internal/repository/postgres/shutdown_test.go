@@ -62,7 +62,6 @@ func TestIntegrationBlockedEnqueue(t *testing.T) {
 				status <- res.StatusCode
 			}()
 
-			// Confirm PostgreSQL is waiting on this transaction before triggering shutdown.
 			for {
 				var blocked bool
 				err := lock.QueryRow(ctx, `SELECT EXISTS (
@@ -104,7 +103,6 @@ func TestIntegrationBlockedEnqueue(t *testing.T) {
 				}
 			}
 
-			// The lock holder must be the only remaining checked-out connection.
 			deadline := time.Now().Add(time.Second)
 			for pool.Stat().AcquiredConns() != 1 {
 				if time.Now().After(deadline) {

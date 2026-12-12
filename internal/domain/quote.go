@@ -7,7 +7,6 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-// UpdateStatus represents the lifecycle state of an asynchronous quote update job.
 type UpdateStatus string
 
 const (
@@ -17,18 +16,23 @@ const (
 	StatusFailed     UpdateStatus = "failed"
 )
 
-// QuoteUpdate represents a single asynchronous quote update request and its result.
+// QuoteUpdate includes a price and fetch time only after completion.
 type QuoteUpdate struct {
 	ID           uuid.UUID
 	CurrencyPair CurrencyPair
 	Status       UpdateStatus
 	Price        *decimal.Decimal
 	UpdatedAt    *time.Time
-	Attempts     int
 	CreatedAt    time.Time
 }
 
-// LatestQuote represents the most recently completed quote for a currency pair.
+// ClaimedJob identifies the attempt allowed to write the result.
+type ClaimedJob struct {
+	ID           uuid.UUID
+	CurrencyPair CurrencyPair
+	Attempts     int
+}
+
 type LatestQuote struct {
 	UpdateID     uuid.UUID
 	CurrencyPair CurrencyPair

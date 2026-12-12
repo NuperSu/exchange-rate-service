@@ -9,7 +9,8 @@ CREATE TABLE quote_updates (
     attempts        INT NOT NULL DEFAULT 0,
     next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     locked_until    TIMESTAMPTZ,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CHECK (status <> 'completed' OR (price IS NOT NULL AND updated_at IS NOT NULL))
 );
 
 CREATE TABLE idempotency_keys (
@@ -30,14 +31,10 @@ CREATE INDEX idx_quote_updates_inflight_pair
     ON quote_updates (currency_pair, created_at DESC)
     WHERE status IN ('pending', 'processing');
 
-CREATE TABLE latest_quotes (
-    currency_pair VARCHAR(16) PRIMARY KEY,
-    update_id     UUID NOT NULL REFERENCES quote_updates(id) ON DELETE CASCADE,
-    price         NUMERIC NOT NULL CHECK (price > 0 AND price < 'Infinity'::numeric),
-    updated_at    TIMESTAMPTZ NOT NULL
-);
+CREATE INDEX idx_quote_updates_latest
+    ON quote_updates (currency_pair, updated_at DESC, id DESC)
+    WHERE status = 'completed';
 
 -- +goose Down
-DROP TABLE IF EXISTS latest_quotes;
 DROP TABLE IF EXISTS idempotency_keys;
 DROP TABLE IF EXISTS quote_updates;

@@ -14,30 +14,22 @@ import (
 	"exchange-rate-service/internal/domain"
 )
 
-const quoteUpdateColumns = `
-	id, currency_pair, status,
-	price::text, updated_at, attempts, created_at`
+const quoteUpdateColumns = `id, currency_pair, status, price::text, updated_at, created_at`
+const selectUpdate = `SELECT ` + quoteUpdateColumns + ` FROM quote_updates `
 
-// QuoteRepository provides PostgreSQL persistence for quote updates, idempotency keys, and latest quotes.
 type QuoteRepository struct {
 	pool *pgxpool.Pool
 }
 
-// NewQuoteRepository creates a new PostgreSQL-backed QuoteRepository.
 func NewQuoteRepository(pool *pgxpool.Pool) *QuoteRepository {
 	return &QuoteRepository{pool: pool}
 }
 
-// Ping verifies database connectivity.
 func (r *QuoteRepository) Ping(ctx context.Context) error {
 	return r.pool.Ping(ctx)
 }
 
-// EnqueueUpdate creates a new pending quote update or returns an existing one based on:
-//  1. Client-provided idempotencyKey (always enforced when non-empty; returns ErrIdempotencyConflict on pair mismatch).
-//  2. Active in-flight update for the same currency pair when dedupInFlight is true.
-//
-// The boolean return value indicates whether a brand-new pending update row was created.
+// EnqueueUpdate checks the key before pair deduplication. Only a new job needs a worker notification.
 func (r *QuoteRepository) EnqueueUpdate(
 	ctx context.Context,
 	pair domain.CurrencyPair,
@@ -46,9 +38,8 @@ func (r *QuoteRepository) EnqueueUpdate(
 ) (domain.QuoteUpdate, bool, error) {
 	pairStr := pair.String()
 
-	// Fast path: check existing idempotency key before opening a write transaction.
 	if idempotencyKey != "" {
-		existing, found, err := r.findByIdempotencyKey(ctx, r.pool, idempotencyKey, pair)
+		existing, found, err := r.findByIdempotencyKey(ctx, idempotencyKey, pair)
 		if err != nil {
 			return domain.QuoteUpdate{}, false, err
 		}
@@ -57,7 +48,7 @@ func (r *QuoteRepository) EnqueueUpdate(
 		}
 	}
 
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return domain.QuoteUpdate{}, false, fmt.Errorf("begin tx: %w", err)
 	}
@@ -70,13 +61,12 @@ func (r *QuoteRepository) EnqueueUpdate(
 		created bool
 	)
 
-	// Optional DB-backed in-flight deduplication per currency pair.
 	if dedupInFlight {
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, pairStr); err != nil {
 			return domain.QuoteUpdate{}, false, fmt.Errorf("acquire pair advisory lock: %w", err)
 		}
 
-		inFlight, found, err := r.findInFlight(ctx, tx, pairStr)
+		inFlight, found, err := findInFlight(ctx, tx, pairStr)
 		if err != nil {
 			return domain.QuoteUpdate{}, false, err
 		}
@@ -103,13 +93,12 @@ func (r *QuoteRepository) EnqueueUpdate(
 	}
 
 	if idempotencyKey != "" {
-		inserted, err := r.insertIdempotencyKey(ctx, tx, idempotencyKey, target.ID)
+		inserted, err := insertIdempotencyKey(ctx, tx, idempotencyKey, target.ID)
 		if err != nil {
 			return domain.QuoteUpdate{}, false, err
 		}
 		if !inserted {
-			// Concurrent request with the exact same idempotencyKey committed first;
-			// discard this transaction and return the winner.
+			// Release the connection before reloading the concurrent winner.
 			_ = tx.Rollback(ctx)
 			return r.mustFindByIdempotencyKey(ctx, idempotencyKey, pair)
 		}
@@ -122,13 +111,8 @@ func (r *QuoteRepository) EnqueueUpdate(
 	return target, created, nil
 }
 
-// GetUpdateByID retrieves a quote update by its unique identifier.
 func (r *QuoteRepository) GetUpdateByID(ctx context.Context, id uuid.UUID) (domain.QuoteUpdate, error) {
-	const query = `
-		SELECT ` + quoteUpdateColumns + `
-		FROM quote_updates
-		WHERE id = $1
-	`
+	const query = selectUpdate + `WHERE id = $1`
 	q, err := scanQuoteUpdate(r.pool.QueryRow(ctx, query, id))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -139,41 +123,27 @@ func (r *QuoteRepository) GetUpdateByID(ctx context.Context, id uuid.UUID) (doma
 	return q, nil
 }
 
-// GetLatestByPair retrieves the latest completed quote for a normalized currency pair.
 func (r *QuoteRepository) GetLatestByPair(ctx context.Context, pair domain.CurrencyPair) (domain.LatestQuote, error) {
 	const query = `
-		SELECT update_id, currency_pair, price::text, updated_at
-		FROM latest_quotes
-		WHERE currency_pair = $1
+		SELECT id, price::text, updated_at
+		FROM quote_updates
+		WHERE currency_pair = $1 AND status = 'completed'
+		ORDER BY updated_at DESC, id DESC
+		LIMIT 1
 	`
-	var (
-		lq       domain.LatestQuote
-		pairStr  string
-		priceStr string
-	)
-	err := r.pool.QueryRow(ctx, query, pair.String()).Scan(&lq.UpdateID, &pairStr, &priceStr, &lq.UpdatedAt)
+	latest := domain.LatestQuote{CurrencyPair: pair}
+	err := r.pool.QueryRow(ctx, query, pair.String()).Scan(&latest.UpdateID, &latest.Price, &latest.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.LatestQuote{}, domain.ErrNotFound
+	}
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return domain.LatestQuote{}, domain.ErrNotFound
-		}
 		return domain.LatestQuote{}, fmt.Errorf("get latest quote: %w", err)
 	}
-	parsedPair, err := domain.ParseCurrencyPair(pairStr)
-	if err != nil {
-		return domain.LatestQuote{}, fmt.Errorf("parse latest quote pair %q: %w", pairStr, err)
-	}
-	price, err := decimal.NewFromString(priceStr)
-	if err != nil {
-		return domain.LatestQuote{}, fmt.Errorf("parse latest quote price %q: %w", priceStr, err)
-	}
-	lq.CurrencyPair = parsedPair
-	lq.Price = price
-	return lq, nil
+	return latest, nil
 }
 
-// ClaimNextPending atomically claims one due pending job or expired-lease processing job
-// using FOR UPDATE SKIP LOCKED. Returns (nil, nil) if no jobs are currently ready.
-func (r *QuoteRepository) ClaimNextPending(ctx context.Context, leaseDuration time.Duration) (*domain.QuoteUpdate, error) {
+// ClaimNextPending returns nil when no pending job is due and no processing lease has expired.
+func (r *QuoteRepository) ClaimNextPending(ctx context.Context, leaseDuration time.Duration) (*domain.ClaimedJob, error) {
 	const query = `
 		WITH next_job AS (
 			SELECT id
@@ -190,44 +160,27 @@ func (r *QuoteRepository) ClaimNextPending(ctx context.Context, leaseDuration ti
 		    locked_until = NOW() + ($1 * INTERVAL '1 millisecond')
 		FROM next_job
 		WHERE q.id = next_job.id
-		RETURNING q.id, q.currency_pair, q.status,
-		          q.price::text, q.updated_at, q.attempts, q.created_at
+		RETURNING q.id, q.currency_pair, q.attempts
 	`
 
-	leaseMs := leaseDuration.Milliseconds()
-	if leaseMs < 1 {
-		leaseMs = 1
+	var job domain.ClaimedJob
+	var pair string
+	err := r.pool.QueryRow(ctx, query, max(1, leaseDuration.Milliseconds())).Scan(&job.ID, &pair, &job.Attempts)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
 	}
-
-	q, err := scanQuoteUpdate(r.pool.QueryRow(ctx, query, leaseMs))
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, nil
-		}
 		return nil, fmt.Errorf("claim next pending job: %w", err)
 	}
-
-	return &q, nil
+	job.CurrencyPair, err = domain.ParseCurrencyPair(pair)
+	if err != nil {
+		return nil, fmt.Errorf("parse claimed pair %q: %w", pair, err)
+	}
+	return &job, nil
 }
 
-// CompleteUpdate marks an update as completed and monotonically upserts latest_quotes in a single transaction.
-func (r *QuoteRepository) CompleteUpdate(
-	ctx context.Context,
-	id uuid.UUID,
-	attempt int,
-	pair domain.CurrencyPair,
-	price decimal.Decimal,
-	updatedAt time.Time,
-) error {
-	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
-	if err != nil {
-		return fmt.Errorf("begin complete tx: %w", err)
-	}
-	defer func() {
-		_ = tx.Rollback(ctx)
-	}()
-
-	const updateJobSQL = `
+func (r *QuoteRepository) CompleteUpdate(ctx context.Context, id uuid.UUID, attempt int, price decimal.Decimal, updatedAt time.Time) error {
+	const query = `
 		UPDATE quote_updates
 		SET status = 'completed',
 		    price = $2::numeric,
@@ -236,35 +189,9 @@ func (r *QuoteRepository) CompleteUpdate(
 		    locked_until = NULL
 		WHERE id = $1 AND status = 'processing' AND attempts = $4
 	`
-	priceText := domain.FormatPrice(price)
-	tag, err := tx.Exec(ctx, updateJobSQL, id, priceText, updatedAt.UTC(), attempt)
-	if err != nil {
-		return fmt.Errorf("update quote job completed: %w", err)
-	}
-	if tag.RowsAffected() == 0 {
-		return domain.ErrLeaseLost
-	}
-
-	const upsertLatestSQL = `
-		INSERT INTO latest_quotes (currency_pair, update_id, price, updated_at)
-		VALUES ($1, $2, $3::numeric, $4)
-		ON CONFLICT (currency_pair) DO UPDATE
-		SET update_id = EXCLUDED.update_id,
-		    price = EXCLUDED.price,
-		    updated_at = EXCLUDED.updated_at
-		WHERE EXCLUDED.updated_at >= latest_quotes.updated_at
-	`
-	if _, err := tx.Exec(ctx, upsertLatestSQL, pair.String(), id, priceText, updatedAt.UTC()); err != nil {
-		return fmt.Errorf("upsert latest quote: %w", err)
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit complete tx: %w", err)
-	}
-	return nil
+	return r.execLeaseGuarded(ctx, "complete update", query, id, domain.FormatPrice(price), updatedAt.UTC(), attempt)
 }
 
-// ScheduleRetry puts a processing job back into pending with a future next_attempt_at.
 func (r *QuoteRepository) ScheduleRetry(ctx context.Context, id uuid.UUID, attempt int, nextAttemptAt time.Time, errMsg string) error {
 	const query = `
 		UPDATE quote_updates
@@ -277,7 +204,6 @@ func (r *QuoteRepository) ScheduleRetry(ctx context.Context, id uuid.UUID, attem
 	return r.execLeaseGuarded(ctx, "schedule retry", query, id, nextAttemptAt.UTC(), errMsg, attempt)
 }
 
-// FailUpdate marks a job as permanently failed with an error description.
 func (r *QuoteRepository) FailUpdate(ctx context.Context, id uuid.UUID, attempt int, errMsg string) error {
 	const query = `
 		UPDATE quote_updates
@@ -300,24 +226,13 @@ func (r *QuoteRepository) execLeaseGuarded(ctx context.Context, op, query string
 	return nil
 }
 
-type rowQuerier interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
-
 func (r *QuoteRepository) findByIdempotencyKey(
 	ctx context.Context,
-	q rowQuerier,
 	key string,
 	expectedPair domain.CurrencyPair,
 ) (domain.QuoteUpdate, bool, error) {
-	const query = `
-		SELECT u.id, u.currency_pair, u.status,
-		       u.price::text, u.updated_at, u.attempts, u.created_at
-		FROM idempotency_keys k
-		JOIN quote_updates u ON u.id = k.update_id
-		WHERE k.key = $1
-	`
-	update, err := scanQuoteUpdate(q.QueryRow(ctx, query, key))
+	const query = selectUpdate + `WHERE id = (SELECT update_id FROM idempotency_keys WHERE key = $1)`
+	update, err := scanQuoteUpdate(r.pool.QueryRow(ctx, query, key))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.QuoteUpdate{}, false, nil
@@ -331,7 +246,7 @@ func (r *QuoteRepository) findByIdempotencyKey(
 }
 
 func (r *QuoteRepository) mustFindByIdempotencyKey(ctx context.Context, key string, expectedPair domain.CurrencyPair) (domain.QuoteUpdate, bool, error) {
-	existing, found, err := r.findByIdempotencyKey(ctx, r.pool, key, expectedPair)
+	existing, found, err := r.findByIdempotencyKey(ctx, key, expectedPair)
 	if err != nil {
 		return domain.QuoteUpdate{}, false, err
 	}
@@ -341,15 +256,13 @@ func (r *QuoteRepository) mustFindByIdempotencyKey(ctx context.Context, key stri
 	return existing, false, nil
 }
 
-func (r *QuoteRepository) findInFlight(ctx context.Context, q rowQuerier, pair string) (domain.QuoteUpdate, bool, error) {
-	const query = `
-		SELECT ` + quoteUpdateColumns + `
-		FROM quote_updates
+func findInFlight(ctx context.Context, tx pgx.Tx, pair string) (domain.QuoteUpdate, bool, error) {
+	const query = selectUpdate + `
 		WHERE currency_pair = $1 AND status IN ('pending', 'processing')
 		ORDER BY created_at DESC
 		LIMIT 1
 	`
-	u, err := scanQuoteUpdate(q.QueryRow(ctx, query, pair))
+	u, err := scanQuoteUpdate(tx.QueryRow(ctx, query, pair))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return domain.QuoteUpdate{}, false, nil
@@ -359,7 +272,7 @@ func (r *QuoteRepository) findInFlight(ctx context.Context, q rowQuerier, pair s
 	return u, true, nil
 }
 
-func (r *QuoteRepository) insertIdempotencyKey(ctx context.Context, tx pgx.Tx, key string, updateID uuid.UUID) (bool, error) {
+func insertIdempotencyKey(ctx context.Context, tx pgx.Tx, key string, updateID uuid.UUID) (bool, error) {
 	const query = `
 		INSERT INTO idempotency_keys (key, update_id)
 		VALUES ($1, $2)
@@ -373,36 +286,15 @@ func (r *QuoteRepository) insertIdempotencyKey(ctx context.Context, tx pgx.Tx, k
 }
 
 func scanQuoteUpdate(row pgx.Row) (domain.QuoteUpdate, error) {
-	var (
-		u        domain.QuoteUpdate
-		pairStr  string
-		status   string
-		priceStr *string
-	)
-	err := row.Scan(
-		&u.ID,
-		&pairStr,
-		&status,
-		&priceStr,
-		&u.UpdatedAt,
-		&u.Attempts,
-		&u.CreatedAt,
-	)
+	var u domain.QuoteUpdate
+	var pair string
+	err := row.Scan(&u.ID, &pair, &u.Status, &u.Price, &u.UpdatedAt, &u.CreatedAt)
 	if err != nil {
 		return domain.QuoteUpdate{}, err
 	}
-	pair, err := domain.ParseCurrencyPair(pairStr)
+	u.CurrencyPair, err = domain.ParseCurrencyPair(pair)
 	if err != nil {
-		return domain.QuoteUpdate{}, fmt.Errorf("parse currency pair %q: %w", pairStr, err)
-	}
-	u.CurrencyPair = pair
-	u.Status = domain.UpdateStatus(status)
-	if priceStr != nil {
-		d, err := decimal.NewFromString(*priceStr)
-		if err != nil {
-			return domain.QuoteUpdate{}, fmt.Errorf("parse price %q: %w", *priceStr, err)
-		}
-		u.Price = &d
+		return domain.QuoteUpdate{}, fmt.Errorf("parse currency pair %q: %w", pair, err)
 	}
 	return u, nil
 }
