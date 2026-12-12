@@ -99,7 +99,7 @@ Use `make docker-down` to stop the stack and retain the database. `make docker-r
      "id": "0195a1b2-7c8d-7000-8000-000000000001",
      "currency_pair": "EUR/MXN",
      "status": "completed",
-     "price": "21.4523",
+     "price": "21.517",
      "updated_at": "2026-12-12T00:00:01Z",
      "created_at": "2026-12-12T00:00:00Z"
    }
@@ -114,7 +114,7 @@ Use `make docker-down` to stop the stack and retain the database. `make docker-r
    {
      "id": "0195a1b2-7c8d-7000-8000-000000000001",
      "currency_pair": "EUR/MXN",
-     "price": "21.4523",
+     "price": "21.517",
      "updated_at": "2026-12-12T00:00:01Z"
    }
    ```
@@ -152,7 +152,8 @@ All timeouts must be positive. The worker lease must exceed the provider timeout
 
 | Variable | Default | Description |
 |---|---|---|
-| `HTTP_ADDR` | `:8080` | HTTP server listen address |
+| `HTTP_PORT` | `8080` | Host port published by Docker Compose (container listens on `:8080`) |
+| `HTTP_ADDR` | `:8080` | HTTP server listen address for native runs |
 | `HTTP_READ_TIMEOUT` | `5s` | HTTP read timeout |
 | `HTTP_WRITE_TIMEOUT` | `10s` | HTTP write timeout |
 | `HTTP_IDLE_TIMEOUT` | `60s` | HTTP keep-alive idle timeout |

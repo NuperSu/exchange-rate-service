@@ -60,16 +60,6 @@ paths:
                 error:
                   code: UNSUPPORTED_CURRENCY
                   message: 'unsupported currency: GBP is not supported (allowed: EUR, MXN, USD)'
-        '413':
-          description: Request body exceeds the 64 KiB limit
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-              example:
-                error:
-                  code: PAYLOAD_TOO_LARGE
-                  message: request body exceeds the 64 KiB limit
         '409':
           description: Idempotency-Key was already used for a different currency pair
           content:
@@ -80,6 +70,16 @@ paths:
                 error:
                   code: IDEMPOTENCY_CONFLICT
                   message: idempotency key reused with different request parameters
+        '413':
+          description: Request body exceeds the 64 KiB limit
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: PAYLOAD_TOO_LARGE
+                  message: request body exceeds the 64 KiB limit
         '500':
           description: Internal server error
           content:
@@ -286,6 +286,7 @@ components:
         error:
           type: string
           description: Generic failure message (present when status is failed)
+          example: quote update failed
         created_at:
           type: string
           format: date-time
