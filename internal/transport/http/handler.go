@@ -89,7 +89,7 @@ type errorDetail struct {
 // CreateQuoteUpdate handles POST /api/v1/quotes/updates.
 func (h *Handler) CreateQuoteUpdate(w http.ResponseWriter, r *http.Request) {
 	var req createQuoteUpdateRequest
-	if err := decodeJSONBody(r, &req); err != nil {
+	if err := decodeJSONBody(w, r, &req); err != nil {
 		if errors.Is(err, errRequestBodyTooLarge) {
 			h.writeError(w, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "request body exceeds the 64 KiB limit")
 			return
@@ -180,11 +180,11 @@ const swaggerUIHTML = `<!DOCTYPE html>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Exchange Rate Service — API Docs</title>
-  <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css" />
+  <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5.18.2/swagger-ui.css" />
 </head>
 <body>
   <div id="swagger-ui"></div>
-  <script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+  <script src="https://unpkg.com/swagger-ui-dist@5.18.2/swagger-ui-bundle.js"></script>
   <script>
     window.onload = function () {
       SwaggerUIBundle({
@@ -239,25 +239,28 @@ func (h *Handler) writeJSON(w http.ResponseWriter, status int, payload any) {
 	}
 }
 
-func decodeJSONBody(r *http.Request, dst any) error {
-	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxRequestBodyBytes))
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBodyBytes))
 	dec.DisallowUnknownFields()
 
 	if err := dec.Decode(dst); err != nil {
-		var maxBytesErr *http.MaxBytesError
-		if errors.As(err, &maxBytesErr) {
+		if isMaxBytesError(err) {
 			return errRequestBodyTooLarge
 		}
 		return errors.New("request body must be valid JSON")
 	}
 	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		var maxBytesErr *http.MaxBytesError
-		if errors.As(err, &maxBytesErr) {
+		if isMaxBytesError(err) {
 			return errRequestBodyTooLarge
 		}
 		return errors.New("request body must contain a single JSON object")
 	}
 	return nil
+}
+
+func isMaxBytesError(err error) bool {
+	var maxBytesErr *http.MaxBytesError
+	return errors.As(err, &maxBytesErr)
 }
 
 func toQuoteUpdateResponse(u domain.QuoteUpdate) quoteUpdateResponse {

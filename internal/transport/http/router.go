@@ -10,14 +10,10 @@ import (
 )
 
 // NewRouter builds the configured HTTP router with middlewares and routes.
-func NewRouter(h *Handler, logger *slog.Logger) http.Handler {
-	if logger == nil {
-		logger = slog.Default()
-	}
-
+func NewRouter(h *Handler) http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
-	r.Use(requestLoggerMiddleware(logger))
+	r.Use(requestLoggerMiddleware(h.logger))
 	r.Use(middleware.Recoverer)
 
 	r.Get("/healthz", h.Healthz)

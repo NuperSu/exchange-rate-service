@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -44,7 +43,7 @@ type stubReadiness struct {
 func (s stubReadiness) Ping(_ context.Context) error { return s.err }
 
 func testLogger() *slog.Logger {
-	return slog.New(slog.NewTextHandler(io.Discard, nil))
+	return slog.New(slog.DiscardHandler)
 }
 
 func TestCreateQuoteUpdate(t *testing.T) {
@@ -65,7 +64,7 @@ func TestCreateQuoteUpdate(t *testing.T) {
 		},
 	}
 
-	router := NewRouter(NewHandler(svc, stubReadiness{}, testLogger()), testLogger())
+	router := NewRouter(NewHandler(svc, stubReadiness{}, testLogger()))
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/quotes/updates", bytes.NewBufferString(`{"currency_pair":"EUR/MXN"}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Idempotency-Key", "req-key-1")
@@ -132,7 +131,7 @@ func TestCreateQuoteUpdateErrors(t *testing.T) {
 					return domain.QuoteUpdate{}, tc.svcErr
 				},
 			}
-			router := NewRouter(NewHandler(svc, stubReadiness{}, testLogger()), testLogger())
+			router := NewRouter(NewHandler(svc, stubReadiness{}, testLogger()))
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/quotes/updates", bytes.NewBufferString(tc.body))
 			rec := httptest.NewRecorder()
 
@@ -157,7 +156,7 @@ func TestCreateQuoteUpdateBodyLimit(t *testing.T) {
 		t.Fatal("service called for oversized request")
 		return domain.QuoteUpdate{}, nil
 	}}
-	router := NewRouter(NewHandler(svc, stubReadiness{}, testLogger()), testLogger())
+	router := NewRouter(NewHandler(svc, stubReadiness{}, testLogger()))
 	body := `{"currency_pair":"EUR/MXN"}` + strings.Repeat(" ", maxRequestBodyBytes)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/quotes/updates", strings.NewReader(body))
 	rec := httptest.NewRecorder()
@@ -191,7 +190,7 @@ func TestGetQuoteByID(t *testing.T) {
 			return domain.QuoteUpdate{}, domain.ErrNotFound
 		},
 	}
-	router := NewRouter(NewHandler(svc, stubReadiness{}, testLogger()), testLogger())
+	router := NewRouter(NewHandler(svc, stubReadiness{}, testLogger()))
 
 	t.Run("completed quote", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/quotes/updates/"+updateID.String(), nil)
@@ -263,7 +262,7 @@ func TestGetLatestQuote(t *testing.T) {
 			return domain.LatestQuote{}, domain.ErrNotFound
 		},
 	}
-	router := NewRouter(NewHandler(svc, stubReadiness{}, testLogger()), testLogger())
+	router := NewRouter(NewHandler(svc, stubReadiness{}, testLogger()))
 
 	t.Run("success", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/quotes/latest?pair=EUR/MXN", nil)
@@ -302,7 +301,7 @@ func TestGetLatestQuote(t *testing.T) {
 }
 
 func TestHealthAndDocsEndpoints(t *testing.T) {
-	router := NewRouter(NewHandler(&stubQuoteService{}, stubReadiness{err: errors.New("db down")}, testLogger()), testLogger())
+	router := NewRouter(NewHandler(&stubQuoteService{}, stubReadiness{err: errors.New("db down")}, testLogger()))
 
 	t.Run("healthz ok", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/healthz", nil)

@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 
 	"exchange-rate-service/internal/config"
@@ -32,7 +31,13 @@ func run() error {
 		return err
 	}
 
-	logger := newLogger(cfg.LogLevel)
+	level, err := config.ParseLogLevel(cfg.LogLevel)
+	if err != nil {
+		return err
+	}
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
+		Level: level,
+	}))
 	slog.SetDefault(logger)
 
 	rootCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -64,7 +69,7 @@ func run() error {
 
 	quoteSvc := service.NewQuoteService(repo, validator, workerPool, cfg.InFlightDedupEnabled)
 	handler := httptransport.NewHandler(quoteSvc, repo, logger)
-	router := httptransport.NewRouter(handler, logger)
+	router := httptransport.NewRouter(handler)
 
 	srv := &http.Server{
 		Addr:         cfg.HTTPAddr,
@@ -126,22 +131,4 @@ func run() error {
 	}
 
 	return runErr
-}
-
-func newLogger(levelStr string) *slog.Logger {
-	var level slog.Level
-	switch strings.ToLower(strings.TrimSpace(levelStr)) {
-	case "debug":
-		level = slog.LevelDebug
-	case "warn", "warning":
-		level = slog.LevelWarn
-	case "error":
-		level = slog.LevelError
-	default:
-		level = slog.LevelInfo
-	}
-
-	return slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
-		Level: level,
-	}))
 }
