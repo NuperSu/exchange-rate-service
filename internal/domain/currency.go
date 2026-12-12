@@ -12,17 +12,14 @@ type CurrencyPair struct {
 	Quote string
 }
 
-// String returns the canonical "BASE/QUOTE" format.
 func (p CurrencyPair) String() string {
 	return p.Base + "/" + p.Quote
 }
 
-// CurrencyValidator parses and validates currency pairs against a configured allowlist.
 type CurrencyValidator struct {
 	supported []string
 }
 
-// NormalizeCurrencyCode trims, uppercases, and validates a 3-letter ASCII ISO-4217 currency code.
 func NormalizeCurrencyCode(raw string) (string, bool) {
 	code := strings.TrimSpace(raw)
 	if len(code) != 3 {
@@ -30,7 +27,8 @@ func NormalizeCurrencyCode(raw string) (string, bool) {
 	}
 	for i := range len(code) {
 		c := code[i]
-		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z') {
+		asciiLetter := 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z'
+		if !asciiLetter {
 			return "", false
 		}
 	}
@@ -56,13 +54,11 @@ func NewCurrencyValidator(currencies []string) *CurrencyValidator {
 	return &CurrencyValidator{supported: slices.Clone(currencies)}
 }
 
-// Supported returns a copy of the enabled currency codes.
 func (v *CurrencyValidator) Supported() []string {
 	return slices.Clone(v.supported)
 }
 
-// ParseCurrencyPair validates syntax and normalizes a raw pair string like "eur/mxn" into "EUR/MXN"
-// without checking an allowlist.
+// ParseCurrencyPair normalizes stored pairs independently of the current allowlist.
 func ParseCurrencyPair(raw string) (CurrencyPair, error) {
 	rawBase, rawQuote, ok := strings.Cut(raw, "/")
 	if !ok {
@@ -81,7 +77,6 @@ func ParseCurrencyPair(raw string) (CurrencyPair, error) {
 	return CurrencyPair{Base: base, Quote: quote}, nil
 }
 
-// Parse validates and normalizes a raw pair string like "eur/mxn" into "EUR/MXN" against the allowlist.
 func (v *CurrencyValidator) Parse(raw string) (CurrencyPair, error) {
 	pair, err := ParseCurrencyPair(raw)
 	if err != nil {

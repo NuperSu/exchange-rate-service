@@ -14,19 +14,16 @@ import (
 
 const maxIdempotencyKeyLen = 128
 
-// QuoteStore defines persistence operations required by QuoteService.
 type QuoteStore interface {
 	EnqueueUpdate(ctx context.Context, pair domain.CurrencyPair, idempotencyKey string, dedupInFlight bool) (domain.QuoteUpdate, bool, error)
 	GetUpdateByID(ctx context.Context, id uuid.UUID) (domain.QuoteUpdate, error)
 	GetLatestByPair(ctx context.Context, pair domain.CurrencyPair) (domain.LatestQuote, error)
 }
 
-// JobNotifier wakes background workers when a new quote update job is persisted.
 type JobNotifier interface {
 	Notify()
 }
 
-// QuoteService orchestrates quote update requests and quote lookups.
 type QuoteService struct {
 	store                QuoteStore
 	validator            *domain.CurrencyValidator
@@ -34,7 +31,6 @@ type QuoteService struct {
 	inFlightDedupEnabled bool
 }
 
-// NewQuoteService constructs a QuoteService.
 func NewQuoteService(
 	store QuoteStore,
 	validator *domain.CurrencyValidator,
@@ -49,8 +45,6 @@ func NewQuoteService(
 	}
 }
 
-// RequestUpdate validates the pair and optional idempotency key, persists a pending update job,
-// signals background workers, and returns immediately without calling external APIs.
 func (s *QuoteService) RequestUpdate(ctx context.Context, rawPair, rawIdempotencyKey string) (domain.QuoteUpdate, error) {
 	pair, err := s.validator.Parse(rawPair)
 	if err != nil {
@@ -74,12 +68,10 @@ func (s *QuoteService) RequestUpdate(ctx context.Context, rawPair, rawIdempotenc
 	return update, nil
 }
 
-// GetUpdateByID returns a quote update (including status, price, and update time) by its update ID.
 func (s *QuoteService) GetUpdateByID(ctx context.Context, id uuid.UUID) (domain.QuoteUpdate, error) {
 	return s.store.GetUpdateByID(ctx, id)
 }
 
-// GetLatestQuote validates the currency pair and returns the most recently completed quote.
 func (s *QuoteService) GetLatestQuote(ctx context.Context, rawPair string) (domain.LatestQuote, error) {
 	pair, err := s.validator.Parse(rawPair)
 	if err != nil {

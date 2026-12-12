@@ -26,26 +26,22 @@ const (
 
 var errRequestBodyTooLarge = errors.New("request body exceeds the 64 KiB limit")
 
-// QuoteService defines the application operations used by HTTP handlers.
 type QuoteService interface {
 	RequestUpdate(ctx context.Context, rawPair, rawIdempotencyKey string) (domain.QuoteUpdate, error)
 	GetUpdateByID(ctx context.Context, id uuid.UUID) (domain.QuoteUpdate, error)
 	GetLatestQuote(ctx context.Context, rawPair string) (domain.LatestQuote, error)
 }
 
-// ReadinessChecker verifies backing infrastructure connectivity.
 type ReadinessChecker interface {
 	Ping(ctx context.Context) error
 }
 
-// Handler serves JSON HTTP endpoints for quote updates, queries, health probes, and OpenAPI docs.
 type Handler struct {
 	svc    QuoteService
 	ready  ReadinessChecker
 	logger *slog.Logger
 }
 
-// NewHandler constructs a new HTTP Handler.
 func NewHandler(svc QuoteService, ready ReadinessChecker, logger *slog.Logger) *Handler {
 	if logger == nil {
 		logger = slog.Default()
@@ -87,7 +83,6 @@ type errorDetail struct {
 	Message string `json:"message"`
 }
 
-// CreateQuoteUpdate handles POST /api/v1/quotes/updates.
 func (h *Handler) CreateQuoteUpdate(w http.ResponseWriter, r *http.Request) {
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || !strings.EqualFold(mediaType, "application/json") {
@@ -115,7 +110,6 @@ func (h *Handler) CreateQuoteUpdate(w http.ResponseWriter, r *http.Request) {
 	h.writeJSON(w, http.StatusAccepted, toQuoteUpdateResponse(update))
 }
 
-// GetQuoteByID handles GET /api/v1/quotes/updates/{id}.
 func (h *Handler) GetQuoteByID(w http.ResponseWriter, r *http.Request) {
 	rawID := strings.TrimSpace(chi.URLParam(r, "id"))
 	id, err := uuid.Parse(rawID)
@@ -133,7 +127,6 @@ func (h *Handler) GetQuoteByID(w http.ResponseWriter, r *http.Request) {
 	h.writeJSON(w, http.StatusOK, toQuoteUpdateResponse(update))
 }
 
-// GetLatestQuote handles GET /api/v1/quotes/latest?pair=EUR/MXN.
 func (h *Handler) GetLatestQuote(w http.ResponseWriter, r *http.Request) {
 	rawPair := strings.TrimSpace(r.URL.Query().Get("pair"))
 	if rawPair == "" {
@@ -155,12 +148,10 @@ func (h *Handler) GetLatestQuote(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// Healthz handles GET /healthz.
 func (h *Handler) Healthz(w http.ResponseWriter, _ *http.Request) {
 	h.writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// Readyz handles GET /readyz.
 func (h *Handler) Readyz(w http.ResponseWriter, r *http.Request) {
 	if h.ready != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), readyCheckTimeout)
@@ -174,7 +165,6 @@ func (h *Handler) Readyz(w http.ResponseWriter, r *http.Request) {
 	h.writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 }
 
-// OpenAPISpec handles GET /openapi.yaml.
 func (h *Handler) OpenAPISpec(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
@@ -204,7 +194,6 @@ const swaggerUIHTML = `<!DOCTYPE html>
 </html>
 `
 
-// SwaggerUI handles GET /docs.
 func (h *Handler) SwaggerUI(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(http.StatusOK)

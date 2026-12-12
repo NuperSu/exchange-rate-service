@@ -13,7 +13,6 @@ import (
 	"exchange-rate-service/migrations"
 )
 
-// NewPool creates and verifies a PostgreSQL connection pool.
 func NewPool(ctx context.Context, databaseURL string, maxConns, minConns int32) (*pgxpool.Pool, error) {
 	poolCfg, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
@@ -39,7 +38,6 @@ func NewPool(ctx context.Context, databaseURL string, maxConns, minConns int32) 
 	return pool, nil
 }
 
-// RunMigrations applies all embedded goose SQL migrations against PostgreSQL.
 func RunMigrations(ctx context.Context, pool *pgxpool.Pool) error {
 	sqlDB := stdlib.OpenDB(*pool.Config().ConnConfig)
 	defer func() {

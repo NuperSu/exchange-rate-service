@@ -17,13 +17,11 @@ import (
 
 const maxResponseBytes = 1 << 20 // 1 MiB
 
-// FrankfurterClient fetches exchange rates from the Frankfurter API (https://api.frankfurter.dev).
 type FrankfurterClient struct {
 	baseURL    string
 	httpClient *http.Client
 }
 
-// NewFrankfurterClient creates a Frankfurter API client with an explicit request timeout.
 func NewFrankfurterClient(baseURL string, timeout time.Duration) *FrankfurterClient {
 	return &FrankfurterClient{
 		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
@@ -39,7 +37,6 @@ type frankfurterRateResponse struct {
 	Rate  json.Number `json:"rate"`
 }
 
-// GetRate queries GET /v2/rate/{base}/{quote} and parses the exact decimal rate without float64 precision loss.
 func (c *FrankfurterClient) GetRate(ctx context.Context, pair domain.CurrencyPair) (decimal.Decimal, error) {
 	base, quote := pair.Base, pair.Quote
 

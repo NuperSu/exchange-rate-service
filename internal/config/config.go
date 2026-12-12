@@ -13,9 +13,7 @@ import (
 	"exchange-rate-service/internal/worker"
 )
 
-// Config holds all runtime configuration loaded from environment variables.
 type Config struct {
-	// HTTP server
 	HTTPAddr           string        `env:"HTTP_ADDR" envDefault:":8080"`
 	HTTPReadTimeout    time.Duration `env:"HTTP_READ_TIMEOUT" envDefault:"5s"`
 	HTTPRequestTimeout time.Duration `env:"HTTP_REQUEST_TIMEOUT" envDefault:"5s"`
@@ -23,31 +21,25 @@ type Config struct {
 	HTTPIdleTimeout    time.Duration `env:"HTTP_IDLE_TIMEOUT" envDefault:"60s"`
 	ShutdownTimeout    time.Duration `env:"SHUTDOWN_TIMEOUT" envDefault:"15s"`
 
-	// Logging
 	LogLevel LogLevel `env:"LOG_LEVEL" envDefault:"info"`
 
-	// Database
 	DatabaseURL string `env:"DATABASE_URL" envDefault:"postgres://postgres:postgres@localhost:5432/quotes?sslmode=disable"`
 	DBMaxConns  int32  `env:"DB_MAX_CONNS" envDefault:"10"`
 	DBMinConns  int32  `env:"DB_MIN_CONNS" envDefault:"2"`
 
-	// Domain & Idempotency
 	SupportedCurrencies  []string `env:"SUPPORTED_CURRENCIES" envSeparator:"," envDefault:"USD,EUR,MXN"`
 	InFlightDedupEnabled bool     `env:"INFLIGHT_DEDUP_ENABLED" envDefault:"true"`
 
-	// Background Worker
 	WorkerCount          int           `env:"WORKER_COUNT" envDefault:"1"`
 	WorkerPollInterval   time.Duration `env:"WORKER_POLL_INTERVAL" envDefault:"2s"`
 	WorkerLeaseDuration  time.Duration `env:"WORKER_LEASE_DURATION" envDefault:"30s"`
 	WorkerMaxAttempts    int           `env:"WORKER_MAX_ATTEMPTS" envDefault:"3"`
 	WorkerRetryBaseDelay time.Duration `env:"WORKER_RETRY_BASE_DELAY" envDefault:"2s"`
 
-	// External Rate Provider (Frankfurter)
 	FrankfurterBaseURL string        `env:"FRANKFURTER_BASE_URL" envDefault:"https://api.frankfurter.dev"`
 	FrankfurterTimeout time.Duration `env:"FRANKFURTER_TIMEOUT" envDefault:"10s"`
 }
 
-// Load parses configuration from environment variables and validates invariants.
 func Load() (Config, error) {
 	cfg, err := env.ParseAs[Config]()
 	if err != nil {

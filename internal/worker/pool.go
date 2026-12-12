@@ -14,11 +14,9 @@ import (
 	"exchange-rate-service/internal/provider"
 )
 
-// PersistShutdownTimeout is the bounded time allowed for a worker to persist
-// an in-flight completion or failure/retry during graceful shutdown.
+// PersistShutdownTimeout reserves time for database writes after a fetch, even during shutdown.
 const PersistShutdownTimeout = 5 * time.Second
 
-// JobStore defines the repository operations used by the background worker pool.
 type JobStore interface {
 	ClaimNextPending(ctx context.Context, leaseDuration time.Duration) (*domain.ClaimedJob, error)
 	CompleteUpdate(ctx context.Context, id uuid.UUID, attempt int, price decimal.Decimal, updatedAt time.Time) error
@@ -26,7 +24,6 @@ type JobStore interface {
 	FailUpdate(ctx context.Context, id uuid.UUID, attempt int, errMsg string) error
 }
 
-// Config controls worker pool concurrency, polling, lease, and retry behavior.
 type Config struct {
 	WorkerCount    int
 	PollInterval   time.Duration
@@ -35,7 +32,6 @@ type Config struct {
 	RetryBaseDelay time.Duration
 }
 
-// Pool processes asynchronous quote update jobs using a hybrid trigger + DB polling loop.
 type Pool struct {
 	store    JobStore
 	provider provider.RateProvider
@@ -46,7 +42,6 @@ type Pool struct {
 	wg       sync.WaitGroup
 }
 
-// NewPool creates a configured background worker pool.
 func NewPool(store JobStore, rateProvider provider.RateProvider, logger *slog.Logger, cfg Config) *Pool {
 	if logger == nil {
 		logger = slog.Default()
@@ -89,7 +84,6 @@ func (p *Pool) Start(ctx context.Context) {
 	}
 }
 
-// Wait blocks until all worker goroutines have finished their in-flight work and exited.
 func (p *Pool) Wait() {
 	p.wg.Wait()
 }
@@ -98,7 +92,6 @@ func (p *Pool) runWorker(ctx context.Context, workerID int) {
 	ticker := time.NewTicker(p.cfg.PollInterval)
 	defer ticker.Stop()
 
-	// Drain any pending jobs left over from before startup.
 	p.drain(ctx, workerID)
 
 	for {
