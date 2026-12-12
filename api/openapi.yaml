@@ -40,6 +40,16 @@ paths:
       responses:
         '202':
           description: Quote update accepted for asynchronous processing (or matched existing idempotent/in-flight update)
+          headers:
+            Location:
+              description: URL of the quote update resource, including when an existing update is returned
+              schema:
+                type: string
+                example: /api/v1/quotes/updates/0195a1b2-7c8d-7000-8000-000000000001
+            X-Request-ID:
+              description: Request identifier also included in the server request log
+              schema:
+                type: string
           content:
             application/json:
               schema:

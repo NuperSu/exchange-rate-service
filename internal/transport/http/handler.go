@@ -111,6 +111,7 @@ func (h *Handler) CreateQuoteUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	w.Header().Set("Location", "/api/v1/quotes/updates/"+update.ID.String())
 	h.writeJSON(w, http.StatusAccepted, toQuoteUpdateResponse(update))
 }
 

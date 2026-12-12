@@ -75,6 +75,12 @@ func TestCreateQuoteUpdate(t *testing.T) {
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("status = %d, want %d (body: %s)", rec.Code, http.StatusAccepted, rec.Body.String())
 	}
+	if got, want := rec.Header().Get("Location"), "/api/v1/quotes/updates/"+updateID.String(); got != want {
+		t.Errorf("Location = %q, want %q", got, want)
+	}
+	if rec.Header().Get("X-Request-ID") == "" {
+		t.Error("X-Request-ID header is empty")
+	}
 	if gotPair != "EUR/MXN" || gotKey != "req-key-1" {
 		t.Errorf("service received pair=%q key=%q, want EUR/MXN & req-key-1", gotPair, gotKey)
 	}
@@ -88,6 +94,28 @@ func TestCreateQuoteUpdate(t *testing.T) {
 	}
 	if resp.CreatedAt != "2026-12-12T00:00:00.123456789Z" {
 		t.Errorf("created_at = %q, want RFC3339Nano timestamp", resp.CreatedAt)
+	}
+}
+
+func TestRequestLoggingOmitsQueryAndReturnsRequestID(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	svc := &stubQuoteService{getLatestFn: func(context.Context, string) (domain.LatestQuote, error) {
+		return domain.LatestQuote{}, domain.ErrNotFound
+	}}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/quotes/latest?pair=PRIVATE-QUERY", nil)
+	rec := httptest.NewRecorder()
+	NewRouter(NewHandler(svc, stubReadiness{}, logger)).ServeHTTP(rec, req)
+
+	requestID := rec.Header().Get("X-Request-ID")
+	if requestID == "" {
+		t.Fatal("X-Request-ID header is empty")
+	}
+	if !strings.Contains(logs.String(), "request_id="+requestID) {
+		t.Errorf("log does not contain response request ID: %s", logs.String())
+	}
+	if strings.Contains(logs.String(), "PRIVATE-QUERY") || strings.Contains(logs.String(), "query=") {
+		t.Errorf("log contains query data: %s", logs.String())
 	}
 }
 

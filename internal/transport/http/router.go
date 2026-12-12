@@ -41,17 +41,20 @@ func requestLoggerMiddleware(logger *slog.Logger) func(http.Handler) http.Handle
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
 			ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+			requestID := middleware.GetReqID(r.Context())
+			if requestID != "" {
+				ww.Header().Set("X-Request-ID", requestID)
+			}
 
 			next.ServeHTTP(ww, r)
 
 			logger.Info("http request",
 				slog.String("method", r.Method),
 				slog.String("path", r.URL.Path),
-				slog.String("query", r.URL.RawQuery),
 				slog.Int("status", ww.Status()),
 				slog.Int("bytes", ww.BytesWritten()),
 				slog.Duration("duration", time.Since(start)),
-				slog.String("request_id", middleware.GetReqID(r.Context())),
+				slog.String("request_id", requestID),
 			)
 		})
 	}
