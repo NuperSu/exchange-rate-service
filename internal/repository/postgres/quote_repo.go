@@ -16,7 +16,7 @@ import (
 
 const quoteUpdateColumns = `
 	id, currency_pair, status,
-	price::text, updated_at, error_message, attempts, next_attempt_at, locked_until, created_at`
+	price::text, updated_at, attempts, created_at`
 
 // QuoteRepository provides PostgreSQL persistence for quote updates, idempotency keys, and latest quotes.
 type QuoteRepository struct {
@@ -103,7 +103,7 @@ func (r *QuoteRepository) EnqueueUpdate(
 	}
 
 	if idempotencyKey != "" {
-		inserted, err := r.insertIdempotencyKey(ctx, tx, idempotencyKey, pairStr, target.ID)
+		inserted, err := r.insertIdempotencyKey(ctx, tx, idempotencyKey, target.ID)
 		if err != nil {
 			return domain.QuoteUpdate{}, false, err
 		}
@@ -191,7 +191,7 @@ func (r *QuoteRepository) ClaimNextPending(ctx context.Context, leaseDuration ti
 		FROM next_job
 		WHERE q.id = next_job.id
 		RETURNING q.id, q.currency_pair, q.status,
-		          q.price::text, q.updated_at, q.error_message, q.attempts, q.next_attempt_at, q.locked_until, q.created_at
+		          q.price::text, q.updated_at, q.attempts, q.created_at
 	`
 
 	leaseMs := leaseDuration.Milliseconds()
@@ -312,7 +312,7 @@ func (r *QuoteRepository) findByIdempotencyKey(
 ) (domain.QuoteUpdate, bool, error) {
 	const query = `
 		SELECT u.id, u.currency_pair, u.status,
-		       u.price::text, u.updated_at, u.error_message, u.attempts, u.next_attempt_at, u.locked_until, u.created_at
+		       u.price::text, u.updated_at, u.attempts, u.created_at
 		FROM idempotency_keys k
 		JOIN quote_updates u ON u.id = k.update_id
 		WHERE k.key = $1
@@ -359,13 +359,13 @@ func (r *QuoteRepository) findInFlight(ctx context.Context, q rowQuerier, pair s
 	return u, true, nil
 }
 
-func (r *QuoteRepository) insertIdempotencyKey(ctx context.Context, tx pgx.Tx, key, pair string, updateID uuid.UUID) (bool, error) {
+func (r *QuoteRepository) insertIdempotencyKey(ctx context.Context, tx pgx.Tx, key string, updateID uuid.UUID) (bool, error) {
 	const query = `
-		INSERT INTO idempotency_keys (key, currency_pair, update_id)
-		VALUES ($1, $2, $3)
+		INSERT INTO idempotency_keys (key, update_id)
+		VALUES ($1, $2)
 		ON CONFLICT (key) DO NOTHING
 	`
-	tag, err := tx.Exec(ctx, query, key, pair, updateID)
+	tag, err := tx.Exec(ctx, query, key, updateID)
 	if err != nil {
 		return false, fmt.Errorf("insert idempotency key: %w", err)
 	}
@@ -385,10 +385,7 @@ func scanQuoteUpdate(row pgx.Row) (domain.QuoteUpdate, error) {
 		&status,
 		&priceStr,
 		&u.UpdatedAt,
-		&u.ErrorMessage,
 		&u.Attempts,
-		&u.NextAttemptAt,
-		&u.LockedUntil,
 		&u.CreatedAt,
 	)
 	if err != nil {

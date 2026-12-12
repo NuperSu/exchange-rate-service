@@ -19,6 +19,15 @@ import (
 
 func setupTestRepo(t *testing.T) (*QuoteRepository, *pgxpool.Pool) {
 	t.Helper()
+	pool := setupTestDatabase(t)
+	if err := RunMigrations(context.Background(), pool); err != nil {
+		t.Fatalf("run migrations: %v", err)
+	}
+	return NewQuoteRepository(pool), pool
+}
+
+func setupTestDatabase(t *testing.T) *pgxpool.Pool {
+	t.Helper()
 	if os.Getenv("INTEGRATION_TEST") != "1" {
 		t.Skip("set INTEGRATION_TEST=1 to run PostgreSQL integration tests")
 	}
@@ -55,11 +64,7 @@ func setupTestRepo(t *testing.T) (*QuoteRepository, *pgxpool.Pool) {
 	}
 	t.Cleanup(pool.Close)
 
-	if err := RunMigrations(ctx, pool); err != nil {
-		t.Fatalf("run migrations: %v", err)
-	}
-
-	return NewQuoteRepository(pool), pool
+	return pool
 }
 
 func TestIntegrationIdempotencyKeyReplayAndConflict(t *testing.T) {
@@ -219,5 +224,40 @@ func TestIntegrationSkipLockedAndMonotonicLatest(t *testing.T) {
 	}
 	if latest.UpdateID != j2.ID || !latest.Price.Equal(decimal.RequireFromString("20.5")) {
 		t.Errorf("latest = %+v, want update_id=%v price=20.5", latest, j2.ID)
+	}
+}
+
+func TestIntegrationConcurrentStartupMigrations(t *testing.T) {
+	pool := setupTestDatabase(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	const instances = 6
+	start := make(chan struct{})
+	errs := make(chan error, instances)
+	for range instances {
+		go func() {
+			<-start
+			errs <- RunMigrations(ctx, pool)
+		}()
+	}
+	close(start)
+	for range instances {
+		if err := <-errs; err != nil {
+			t.Errorf("concurrent startup migration: %v", err)
+		}
+	}
+	if t.Failed() {
+		return
+	}
+	var versions int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM goose_db_version WHERE version_id = 1 AND is_applied`).Scan(&versions); err != nil {
+		t.Fatal(err)
+	}
+	if versions != 1 {
+		t.Fatalf("applied initial migration count = %d, want 1", versions)
+	}
+	repo := NewQuoteRepository(pool)
+	if _, _, err := repo.EnqueueUpdate(ctx, domain.CurrencyPair{Base: "EUR", Quote: "USD"}, "startup", true); err != nil {
+		t.Fatalf("enqueue after concurrent startup: %v", err)
 	}
 }
