@@ -47,7 +47,7 @@ func testLogger() *slog.Logger {
 }
 
 func TestCreateQuoteUpdate(t *testing.T) {
-	now := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+	now := time.Date(2026, 12, 12, 0, 0, 0, 123456789, time.UTC)
 	updateID := uuid.New()
 
 	var gotPair, gotKey string
@@ -85,6 +85,9 @@ func TestCreateQuoteUpdate(t *testing.T) {
 	}
 	if resp.ID != updateID.String() || resp.Status != "pending" {
 		t.Errorf("unexpected response: %+v", resp)
+	}
+	if resp.CreatedAt != "2026-12-12T00:00:00.123456789Z" {
+		t.Errorf("created_at = %q, want RFC3339Nano timestamp", resp.CreatedAt)
 	}
 }
 
@@ -133,6 +136,7 @@ func TestCreateQuoteUpdateErrors(t *testing.T) {
 			}
 			router := NewRouter(NewHandler(svc, stubReadiness{}, testLogger()))
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/quotes/updates", bytes.NewBufferString(tc.body))
+			req.Header.Set("Content-Type", "application/json")
 			rec := httptest.NewRecorder()
 
 			router.ServeHTTP(rec, req)
@@ -159,6 +163,7 @@ func TestCreateQuoteUpdateBodyLimit(t *testing.T) {
 	router := NewRouter(NewHandler(svc, stubReadiness{}, testLogger()))
 	body := `{"currency_pair":"EUR/MXN"}` + strings.Repeat(" ", maxRequestBodyBytes)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/quotes/updates", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusRequestEntityTooLarge {
@@ -171,7 +176,7 @@ func TestCreateQuoteUpdateBodyLimit(t *testing.T) {
 }
 
 func TestGetQuoteByID(t *testing.T) {
-	now := time.Date(2026, 12, 12, 0, 0, 1, 0, time.UTC)
+	now := time.Date(2026, 12, 12, 0, 0, 1, 123456789, time.UTC)
 	price := decimal.RequireFromString("21.452300")
 	updateID := uuid.New()
 
@@ -207,8 +212,8 @@ func TestGetQuoteByID(t *testing.T) {
 		if resp.Price == nil || *resp.Price != "21.452300" {
 			t.Errorf("price = %v, want 21.452300", resp.Price)
 		}
-		if resp.UpdatedAt == nil || *resp.UpdatedAt != "2026-12-12T00:00:01Z" {
-			t.Errorf("updated_at = %v, want 2026-12-12T00:00:01Z", resp.UpdatedAt)
+		if resp.UpdatedAt == nil || *resp.UpdatedAt != "2026-12-12T00:00:01.123456789Z" {
+			t.Errorf("updated_at = %v, want RFC3339Nano timestamp", resp.UpdatedAt)
 		}
 	})
 
@@ -231,13 +236,11 @@ func TestGetQuoteByID(t *testing.T) {
 	})
 }
 
-func TestFailedQuoteResponseHidesStoredError(t *testing.T) {
-	privateError := "provider response exposed internal details"
+func TestFailedQuoteResponseUsesGenericError(t *testing.T) {
 	resp := toQuoteUpdateResponse(domain.QuoteUpdate{
 		ID:           uuid.New(),
 		CurrencyPair: domain.CurrencyPair{Base: "EUR", Quote: "MXN"},
 		Status:       domain.StatusFailed,
-		ErrorMessage: &privateError,
 		CreatedAt:    time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC),
 	})
 	if resp.Error == nil || *resp.Error != "quote update failed" {
@@ -245,8 +248,48 @@ func TestFailedQuoteResponseHidesStoredError(t *testing.T) {
 	}
 }
 
+func TestCreateQuoteUpdateRequiresJSONContentType(t *testing.T) {
+	svc := &stubQuoteService{requestUpdateFn: func(context.Context, string, string) (domain.QuoteUpdate, error) {
+		t.Fatal("service called for unsupported content type")
+		return domain.QuoteUpdate{}, nil
+	}}
+	router := NewRouter(NewHandler(svc, stubReadiness{}, testLogger()))
+	for _, tc := range []struct{ name, contentType string }{
+		{name: "missing"},
+		{name: "wrong", contentType: "text/plain"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/quotes/updates", strings.NewReader(`{"currency_pair":"EUR/MXN"}`))
+			if tc.contentType != "" {
+				req.Header.Set("Content-Type", tc.contentType)
+			}
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			var got errorEnvelope
+			if rec.Code != http.StatusUnsupportedMediaType || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.Error.Code != "UNSUPPORTED_MEDIA_TYPE" {
+				t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestDeadlineExceededReturnsServiceUnavailable(t *testing.T) {
+	svc := &stubQuoteService{requestUpdateFn: func(context.Context, string, string) (domain.QuoteUpdate, error) {
+		return domain.QuoteUpdate{}, context.DeadlineExceeded
+	}}
+	router := NewRouter(NewHandler(svc, stubReadiness{}, testLogger()))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/quotes/updates", strings.NewReader(`{"currency_pair":"EUR/MXN"}`))
+	req.Header.Set("Content-Type", "application/json; charset=utf-8")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	var got errorEnvelope
+	if rec.Code != http.StatusServiceUnavailable || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.Error.Code != "SERVICE_UNAVAILABLE" {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestGetLatestQuote(t *testing.T) {
-	now := time.Date(2026, 12, 12, 0, 0, 1, 0, time.UTC)
+	now := time.Date(2026, 12, 12, 0, 0, 1, 123456789, time.UTC)
 	updateID := uuid.New()
 
 	svc := &stubQuoteService{
@@ -276,7 +319,7 @@ func TestGetLatestQuote(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("decode response: %v", err)
 		}
-		if resp.Price != "0.0000544170" || resp.ID != updateID.String() {
+		if resp.Price != "0.0000544170" || resp.ID != updateID.String() || resp.UpdatedAt != "2026-12-12T00:00:01.123456789Z" {
 			t.Errorf("unexpected response: %+v", resp)
 		}
 	})

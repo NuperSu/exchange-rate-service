@@ -114,6 +114,12 @@ func TestRequestUpdateValidationErrors(t *testing.T) {
 	if _, err := svc.RequestUpdate(context.Background(), "EUR/MXN", "bad\nkey"); !errors.Is(err, domain.ErrInvalidIdempotencyKey) {
 		t.Errorf("expected ErrInvalidIdempotencyKey for control char, got %v", err)
 	}
+	if _, err := svc.RequestUpdate(context.Background(), "EUR/MXN", string([]byte{0xff})); !errors.Is(err, domain.ErrInvalidIdempotencyKey) {
+		t.Errorf("expected ErrInvalidIdempotencyKey for invalid UTF-8, got %v", err)
+	}
+	if _, err := svc.RequestUpdate(context.Background(), "EUR/MXN", strings.Repeat("é", 65)); !errors.Is(err, domain.ErrInvalidIdempotencyKey) {
+		t.Errorf("expected ErrInvalidIdempotencyKey for key over 128 bytes, got %v", err)
+	}
 }
 
 func TestGetLatestQuoteNormalizesPair(t *testing.T) {

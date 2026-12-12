@@ -27,10 +27,9 @@ paths:
         - name: Idempotency-Key
           in: header
           required: false
-          description: Optional idempotency token (max 128 chars). Retrying with the same key and pair returns the original update ID; reusing a key with a different pair returns 409 Conflict.
+          description: Optional valid UTF-8 idempotency token (max 128 bytes). Retrying with the same key and pair returns the original update ID; reusing a key with a different pair returns 409 Conflict.
           schema:
             type: string
-            maxLength: 128
             example: 550e8400-e29b-41d4-a716-446655440000
       requestBody:
         required: true
@@ -80,6 +79,16 @@ paths:
                 error:
                   code: PAYLOAD_TOO_LARGE
                   message: request body exceeds the 64 KiB limit
+        '415':
+          description: Request Content-Type is missing or is not application/json
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: UNSUPPORTED_MEDIA_TYPE
+                  message: Content-Type must be application/json
         '500':
           description: Internal server error
           content:
@@ -90,6 +99,8 @@ paths:
                 error:
                   code: INTERNAL_ERROR
                   message: an unexpected error occurred
+        '503':
+          $ref: '#/components/responses/RequestTimeout'
 
   /api/v1/quotes/updates/{id}:
     get:
@@ -149,6 +160,8 @@ paths:
                 error:
                   code: INTERNAL_ERROR
                   message: an unexpected error occurred
+        '503':
+          $ref: '#/components/responses/RequestTimeout'
 
   /api/v1/quotes/latest:
     get:
@@ -200,6 +213,8 @@ paths:
                 error:
                   code: INTERNAL_ERROR
                   message: an unexpected error occurred
+        '503':
+          $ref: '#/components/responses/RequestTimeout'
 
   /healthz:
     get:
@@ -244,9 +259,21 @@ paths:
                   message: database is not reachable
 
 components:
+  responses:
+    RequestTimeout:
+      description: Request processing exceeded its deadline
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: SERVICE_UNAVAILABLE
+              message: request deadline exceeded
   schemas:
     CreateQuoteUpdateRequest:
       type: object
+      additionalProperties: false
       required:
         - currency_pair
       properties:

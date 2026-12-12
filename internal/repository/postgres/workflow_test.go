@@ -31,7 +31,7 @@ func TestIntegrationHTTPWorkerRestart(t *testing.T) {
 	}))
 	defer upstream.Close()
 	client := provider.NewFrankfurterClient(upstream.URL, 5*time.Second)
-	cfg := worker.Config{WorkerCount: 1, MaxAttempts: 2, LeaseDuration: time.Minute, PollInterval: time.Hour}
+	cfg := worker.Config{WorkerCount: 1, MaxAttempts: 2, LeaseDuration: time.Minute, PollInterval: time.Hour, RetryBaseDelay: time.Millisecond}
 	start := func() (*worker.Pool, func()) {
 		pool := worker.NewPool(repo, client, nil, cfg)
 		ctx, cancel := context.WithCancel(context.Background())
@@ -45,7 +45,11 @@ func TestIntegrationHTTPWorkerRestart(t *testing.T) {
 	request := func(method, path, body string, status int) map[string]string {
 		t.Helper()
 		rec := httptest.NewRecorder()
-		router.ServeHTTP(rec, httptest.NewRequest(method, "/api/v1/quotes/"+path, strings.NewReader(body)))
+		req := httptest.NewRequest(method, "/api/v1/quotes/"+path, strings.NewReader(body))
+		if method == http.MethodPost {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		router.ServeHTTP(rec, req)
 		var result map[string]string
 		if rec.Code != status || json.Unmarshal(rec.Body.Bytes(), &result) != nil {
 			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body.String())

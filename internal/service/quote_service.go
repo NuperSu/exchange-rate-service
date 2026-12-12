@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -88,12 +89,15 @@ func (s *QuoteService) GetLatestQuote(ctx context.Context, rawPair string) (doma
 }
 
 func sanitizeIdempotencyKey(raw string) (string, error) {
+	if !utf8.ValidString(raw) {
+		return "", fmt.Errorf("%w: value must be valid UTF-8", domain.ErrInvalidIdempotencyKey)
+	}
 	key := strings.TrimSpace(raw)
 	if key == "" {
 		return "", nil
 	}
 	if len(key) > maxIdempotencyKeyLen {
-		return "", fmt.Errorf("%w: length exceeds %d characters", domain.ErrInvalidIdempotencyKey, maxIdempotencyKeyLen)
+		return "", fmt.Errorf("%w: length exceeds %d bytes", domain.ErrInvalidIdempotencyKey, maxIdempotencyKeyLen)
 	}
 	for _, r := range key {
 		if unicode.IsControl(r) {

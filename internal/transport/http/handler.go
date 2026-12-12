@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
 	"strings"
 	"time"
@@ -88,6 +89,11 @@ type errorDetail struct {
 
 // CreateQuoteUpdate handles POST /api/v1/quotes/updates.
 func (h *Handler) CreateQuoteUpdate(w http.ResponseWriter, r *http.Request) {
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || !strings.EqualFold(mediaType, "application/json") {
+		h.writeError(w, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "Content-Type must be application/json")
+		return
+	}
 	var req createQuoteUpdateRequest
 	if err := decodeJSONBody(w, r, &req); err != nil {
 		if errors.Is(err, errRequestBodyTooLarge) {
@@ -144,7 +150,7 @@ func (h *Handler) GetLatestQuote(w http.ResponseWriter, r *http.Request) {
 		ID:           latest.UpdateID.String(),
 		CurrencyPair: latest.CurrencyPair.String(),
 		Price:        domain.FormatPrice(latest.Price),
-		UpdatedAt:    latest.UpdatedAt.UTC().Format(time.RFC3339),
+		UpdatedAt:    latest.UpdatedAt.UTC().Format(time.RFC3339Nano),
 	})
 }
 
@@ -206,6 +212,8 @@ func (h *Handler) SwaggerUI(w http.ResponseWriter, _ *http.Request) {
 
 func (h *Handler) handleDomainError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		h.writeError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "request deadline exceeded")
 	case errors.Is(err, domain.ErrInvalidCurrencyPair):
 		h.writeError(w, http.StatusBadRequest, "INVALID_CURRENCY_PAIR", err.Error())
 	case errors.Is(err, domain.ErrUnsupportedCurrency):
@@ -268,14 +276,14 @@ func toQuoteUpdateResponse(u domain.QuoteUpdate) quoteUpdateResponse {
 		ID:           u.ID.String(),
 		CurrencyPair: u.CurrencyPair.String(),
 		Status:       string(u.Status),
-		CreatedAt:    u.CreatedAt.UTC().Format(time.RFC3339),
+		CreatedAt:    u.CreatedAt.UTC().Format(time.RFC3339Nano),
 	}
 	if u.Price != nil {
 		p := domain.FormatPrice(*u.Price)
 		resp.Price = &p
 	}
 	if u.UpdatedAt != nil {
-		ts := u.UpdatedAt.UTC().Format(time.RFC3339)
+		ts := u.UpdatedAt.UTC().Format(time.RFC3339Nano)
 		resp.UpdatedAt = &ts
 	}
 	if u.Status == domain.StatusFailed {
