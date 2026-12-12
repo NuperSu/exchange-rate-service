@@ -1,6 +1,6 @@
 # Currency Rate Quote Service
 
-An asynchronous currency exchange rate quote service written in **Go**, backed by **PostgreSQL**, and fetching live reference rates from the **Frankfurter API** (`https://api.frankfurter.dev` — no API key required).
+An asynchronous currency exchange rate quote service written in **Go**, backed by **PostgreSQL**, and fetching reference rates from the **Frankfurter API** (`https://api.frankfurter.dev` — no API key required).
 
 ## Features
 
@@ -10,7 +10,7 @@ An asynchronous currency exchange rate quote service written in **Go**, backed b
   - `GET /api/v1/quotes/latest?pair=EUR/MXN` — returns the latest completed price and update timestamp for a currency pair.
   - `GET /healthz` & `GET /readyz` — liveness and DB-backed readiness probes.
   - `GET /openapi.yaml` & `GET /docs` — embedded OpenAPI 3.0.3 specification and Swagger UI.
-- **Financial Precision** — rates are decoded via `json.Number`, handled with `shopspring/decimal`, and stored as `NUMERIC(20, 8)` in PostgreSQL (zero `float64` usage).
+- **Financial Precision** — rates are decoded via `json.Number`, handled with `shopspring/decimal`, and stored as PostgreSQL `NUMERIC` without a fixed scale. JSON responses preserve fractional digits, including trailing zeros. For example, `0.000054417` stays `"0.000054417"`. Scientific notation is expanded to plain decimal.
 - **Durable Hybrid Background Processing** — pending jobs are persisted in PostgreSQL first, then woken immediately via a non-blocking Go channel alongside a periodic `FOR UPDATE SKIP LOCKED` fallback poller with lease-based crash recovery (`locked_until`) and exponential retry backoff for transient upstream errors.
 - **Two-Layer Idempotency (Configurable)**
   - **Explicit `Idempotency-Key` header** — persisted in `idempotency_keys`; retrying with the same key and currency pair returns the original `update_id` (even after completion), while reusing a key for a different pair returns `409 Conflict`.
@@ -18,6 +18,14 @@ An asynchronous currency exchange rate quote service written in **Go**, backed b
 - **Zero-Touch Startup** — SQL migrations (`goose`) are embedded in the binary and applied automatically on boot.
 
 ---
+
+## Quote lifecycle
+
+Poll the update ID until its status is `completed` or `failed`. The service records `updated_at` when it receives the rate, in UTC. Frankfurter publishes reference rates, so separate updates may return the same price. A failed refresh leaves the last successful quote available.
+
+Each claim increments an attempt counter. Only the active attempt can complete, retry or fail its job. A restart can repeat a provider request after a lease expires. Provider calls are bounded by `WORKER_MAX_ATTEMPTS`, including interrupted attempts. The worker retries temporary fetch and persistence errors with exponential backoff. A shutdown releases interrupted work immediately when attempts remain.
+
+Update history and idempotency keys are retained indefinitely so IDs and keys remain valid. Monitor table growth on long-running deployments. Any future cleanup policy must keep active jobs and the latest successful quote for each pair, and define how long clients can replay keys.
 
 ## Architecture
 
@@ -91,7 +99,7 @@ Use `make docker-down` to stop the stack and retain the database. `make docker-r
      "id": "0195a1b2-7c8d-7000-8000-000000000001",
      "currency_pair": "EUR/MXN",
      "status": "completed",
-     "price": "21.45230000",
+     "price": "21.4523",
      "updated_at": "2026-12-12T00:00:01Z",
      "created_at": "2026-12-12T00:00:00Z"
    }
@@ -106,7 +114,7 @@ Use `make docker-down` to stop the stack and retain the database. `make docker-r
    {
      "id": "0195a1b2-7c8d-7000-8000-000000000001",
      "currency_pair": "EUR/MXN",
-     "price": "21.45230000",
+     "price": "21.4523",
      "updated_at": "2026-12-12T00:00:01Z"
    }
    ```
@@ -124,7 +132,7 @@ Use `make docker-down` to stop the stack and retain the database. `make docker-r
 ## Local Development (Without Docker for App)
 
 1. Start PostgreSQL (e.g., `docker compose up -d postgres`).
-2. Copy `.env.example` or export environment variables:
+2. Export environment variables in the shell that starts the binary. This example uses the default Compose database.
    ```bash
    export DATABASE_URL="postgres://postgres:postgres@localhost:5432/quotes?sslmode=disable"
    ```
@@ -138,7 +146,9 @@ Use `make docker-down` to stop the stack and retain the database. `make docker-r
 
 ## Configuration
 
-All settings are configurable via environment variables (see [`.env.example`](.env.example)):
+Docker Compose reads `.env` for variable substitution. Set `HTTP_PORT` to change the published port (default 8080). The container listens on `:8080` and Swagger uses the origin where you opened `/docs`. Compose builds its database URL from `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB`. For native runs, set `HTTP_ADDR` and `DATABASE_URL` directly.
+
+All timeouts must be positive. The worker lease must exceed the provider timeout by more than five seconds to allow time for persistence. See [`.env.example`](.env.example).
 
 | Variable | Default | Description |
 |---|---|---|
@@ -150,7 +160,7 @@ All settings are configurable via environment variables (see [`.env.example`](.e
 | `LOG_LEVEL` | `info` | Structured JSON log level (`debug`, `info`, `warn`, `error`) |
 | `DATABASE_URL` | `postgres://postgres:postgres@localhost:5432/quotes?sslmode=disable` | PostgreSQL connection string |
 | `DB_MAX_CONNS` | `10` | Max connections in `pgxpool` |
-| `DB_MIN_CONNS` | `2` | Min idle connections in `pgxpool` |
+| `DB_MIN_CONNS` | `2` | Minimum connections in `pgxpool` |
 | `SUPPORTED_CURRENCIES` | `USD,EUR,MXN` | Comma-separated ISO-4217 currency allowlist |
 | `INFLIGHT_DEDUP_ENABLED` | `true` | Reuse active `pending`/`processing` update for the same pair |
 | `WORKER_COUNT` | `1` | Number of concurrent background worker goroutines |
@@ -171,7 +181,10 @@ make test-race
 ```
 
 ### PostgreSQL Integration Tests
-Set an explicit disposable PostgreSQL URL with permission to create schemas. Each test creates and drops its own schema.
+Set an explicit disposable PostgreSQL URL with permission to create schemas. Each test creates and drops its own schema. With the default Compose credentials, create the test database once before running the suite.
+
 ```bash
+docker compose up -d --wait postgres
+docker compose exec -T postgres createdb -U postgres quotes_test  # once
 TEST_DATABASE_URL="postgres://postgres:postgres@localhost:5432/quotes_test?sslmode=disable" make test-integration
 ```
