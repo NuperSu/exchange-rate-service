@@ -53,9 +53,8 @@ func (c *FrankfurterClient) GetRate(ctx context.Context, base, quote string) (de
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return decimal.Zero, &Error{
-			Temporary: false,
-			Message:   "build request",
-			Err:       err,
+			Message: "build request",
+			Err:     err,
 		}
 	}
 	req.Header.Set("Accept", "application/json")
@@ -101,31 +100,27 @@ func (c *FrankfurterClient) GetRate(ctx context.Context, base, quote string) (de
 
 	if payload.Base != "" && !strings.EqualFold(payload.Base, base) {
 		return decimal.Zero, &Error{
-			Temporary: false,
-			Message:   fmt.Sprintf("unexpected base currency %q (want %q)", payload.Base, base),
+			Message: fmt.Sprintf("unexpected base currency %q (want %q)", payload.Base, base),
 		}
 	}
 	if payload.Quote != "" && !strings.EqualFold(payload.Quote, quote) {
 		return decimal.Zero, &Error{
-			Temporary: false,
-			Message:   fmt.Sprintf("unexpected quote currency %q (want %q)", payload.Quote, quote),
+			Message: fmt.Sprintf("unexpected quote currency %q (want %q)", payload.Quote, quote),
 		}
 	}
 
 	rateStr := strings.TrimSpace(payload.Rate.String())
 	if rateStr == "" {
 		return decimal.Zero, &Error{
-			Temporary: false,
-			Message:   "missing rate field in response",
+			Message: "missing rate field in response",
 		}
 	}
 
 	rate, err := decimal.NewFromString(rateStr)
 	if err != nil {
 		return decimal.Zero, &Error{
-			Temporary: false,
-			Message:   fmt.Sprintf("invalid decimal rate %q", rateStr),
-			Err:       err,
+			Message: fmt.Sprintf("invalid decimal rate %q", rateStr),
+			Err:     err,
 		}
 	}
 	// Check PostgreSQL NUMERIC limits before expanding scientific notation.
@@ -134,8 +129,7 @@ func (c *FrankfurterClient) GetRate(ctx context.Context, base, quote string) (de
 	}
 	if !rate.IsPositive() {
 		return decimal.Zero, &Error{
-			Temporary: false,
-			Message:   fmt.Sprintf("non-positive rate %s", rate.String()),
+			Message: fmt.Sprintf("non-positive rate %s", rate.String()),
 		}
 	}
 
