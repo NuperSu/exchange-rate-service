@@ -60,6 +60,8 @@ docker compose up --build
 
 The API will be available at `http://localhost:8080`, and interactive Swagger UI at `http://localhost:8080/docs`.
 
+Use `make docker-down` to stop the stack and retain the database. `make docker-reset` deletes the database volume.
+
 ### Example Walkthrough (`curl`)
 
 1. **Request an asynchronous quote update** (optional `Idempotency-Key` header):
@@ -169,7 +171,7 @@ make test-race
 ```
 
 ### PostgreSQL Integration Tests
-Requires a running PostgreSQL instance (e.g., `docker compose up -d postgres`):
+Set an explicit disposable PostgreSQL URL with permission to create schemas. Each test creates and drops its own schema.
 ```bash
-make test-integration
+TEST_DATABASE_URL="postgres://postgres:postgres@localhost:5432/quotes_test?sslmode=disable" make test-integration
 ```

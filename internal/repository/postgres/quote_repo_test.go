@@ -3,7 +3,9 @@ package postgres
 import (
 	"context"
 	"errors"
+	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -23,25 +25,38 @@ func setupTestRepo(t *testing.T) (*QuoteRepository, *pgxpool.Pool) {
 
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
-		dsn = os.Getenv("DATABASE_URL")
+		t.Fatal("set TEST_DATABASE_URL to a disposable PostgreSQL URL")
 	}
-	if dsn == "" {
-		dsn = "postgres://postgres:postgres@localhost:5432/quotes?sslmode=disable"
+	u, err := url.Parse(dsn)
+	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") {
+		t.Fatal("invalid TEST_DATABASE_URL")
 	}
-
 	ctx := context.Background()
-	pool, err := NewPool(ctx, dsn, 10, 1)
+	admin, err := NewPool(ctx, dsn, 2, 0)
 	if err != nil {
-		t.Fatalf("connect test postgres: %v", err)
+		t.Fatal(err)
+	}
+	t.Cleanup(admin.Close)
+	schema := "test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := admin.Exec(ctx, "DROP SCHEMA "+schema+" CASCADE"); err != nil {
+			t.Error(err)
+		}
+	})
+	params := u.Query()
+	params.Set("search_path", schema)
+	u.RawQuery = params.Encode()
+	pool, err := NewPool(ctx, u.String(), 10, 1)
+	if err != nil {
+		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
 
 	if err := RunMigrations(ctx, pool); err != nil {
 		t.Fatalf("run migrations: %v", err)
-	}
-
-	if _, err := pool.Exec(ctx, `TRUNCATE TABLE latest_quotes, idempotency_keys, quote_updates CASCADE`); err != nil {
-		t.Fatalf("truncate tables: %v", err)
 	}
 
 	return NewQuoteRepository(pool), pool
