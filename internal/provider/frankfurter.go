@@ -59,7 +59,7 @@ func (c *FrankfurterClient) GetRate(ctx context.Context, pair domain.CurrencyPai
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		// Context cancellation by caller is not retried; timeouts and transport errors are retryable.
+		// A client timeout is retryable if the caller's context is still active.
 		temporary := ctx.Err() == nil
 		return decimal.Zero, &Error{
 			Temporary: temporary,

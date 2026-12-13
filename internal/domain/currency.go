@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// CurrencyPair represents a validated, normalized directed currency pair (e.g., EUR/MXN).
+// CurrencyPair lists the base currency first. EUR/MXN quotes pesos per euro.
 type CurrencyPair struct {
 	Base  string
 	Quote string
@@ -35,7 +35,7 @@ func NormalizeCurrencyCode(raw string) (string, bool) {
 	return strings.ToUpper(code), true
 }
 
-// NormalizeCurrencies validates, normalizes, and deduplicates a slice of ISO-4217 currency codes.
+// NormalizeCurrencies checks for three ASCII letters per code and returns sorted, unique uppercase codes.
 func NormalizeCurrencies(raw []string) ([]string, error) {
 	normalized := make([]string, len(raw))
 	for i, item := range raw {
@@ -58,7 +58,7 @@ func (v *CurrencyValidator) Supported() []string {
 	return slices.Clone(v.supported)
 }
 
-// ParseCurrencyPair normalizes stored pairs independently of the current allowlist.
+// ParseCurrencyPair can read stored pairs even if the allowlist has changed.
 func ParseCurrencyPair(raw string) (CurrencyPair, error) {
 	rawBase, rawQuote, ok := strings.Cut(raw, "/")
 	if !ok {

@@ -12,5 +12,5 @@ coverage.out
 .vscode/
 .DS_Store
 
-# Assignment PDF (do not commit binary brief if not desired)
+# Assignment PDF
 *.pdf

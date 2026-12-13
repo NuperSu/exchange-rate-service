@@ -14,7 +14,7 @@ import (
 	"exchange-rate-service/internal/provider"
 )
 
-// PersistShutdownTimeout reserves time for database writes after a fetch, even during shutdown.
+// PersistShutdownTimeout limits the time a worker has to save a result or schedule a retry.
 const PersistShutdownTimeout = 5 * time.Second
 
 type JobStore interface {
@@ -57,7 +57,7 @@ func NewPool(store JobStore, rateProvider provider.RateProvider, logger *slog.Lo
 	}
 }
 
-// Notify wakes an idle worker immediately without blocking the caller.
+// Notify never blocks. Polling picks up the job if the channel is full.
 func (p *Pool) Notify() {
 	select {
 	case p.notifyCh <- struct{}{}:
@@ -65,7 +65,7 @@ func (p *Pool) Notify() {
 	}
 }
 
-// Start launches the configured number of worker goroutines. Cancel ctx to initiate graceful shutdown.
+// Start launches the workers. After canceling ctx, call Wait before closing the database pool.
 func (p *Pool) Start(ctx context.Context) {
 	p.logger.Info("starting background worker pool",
 		slog.Int("worker_count", p.cfg.WorkerCount),
@@ -135,14 +135,14 @@ func (p *Pool) processJob(ctx context.Context, workerID int, job domain.ClaimedJ
 		slog.Int("attempt", job.Attempts),
 	)
 
-	// Reclaiming an exhausted attempt only needs a terminal write.
+	// If the last attempt expired, mark the job failed without calling the provider again.
 	var rate decimal.Decimal
 	var err error
 	if job.Attempts <= p.cfg.MaxAttempts {
 		rate, err = p.provider.GetRate(ctx, job.CurrencyPair)
 	}
 
-	// A completion and its fallback write share one budget, including during shutdown.
+	// Saving the result and scheduling a retry share one deadline, even during shutdown.
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), PersistShutdownTimeout)
 	defer cancel()
 

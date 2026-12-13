@@ -76,7 +76,7 @@ func run() error {
 		slog.Bool("inflight_dedup_enabled", cfg.InFlightDedupEnabled),
 	)
 
-	// Stop fetching as soon as shutdown starts so workers can persist while HTTP drains.
+	// Workers stop fetching on the shutdown signal while active HTTP requests finish.
 	workerPool.Start(rootCtx)
 	err = httptransport.Serve(rootCtx, listener, router, cfg)
 	stopSignals()

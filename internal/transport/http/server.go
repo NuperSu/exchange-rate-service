@@ -11,7 +11,7 @@ import (
 
 // Serve drains active requests on shutdown and cancels outstanding work at the deadline.
 func Serve(ctx context.Context, listener net.Listener, handler http.Handler, cfg config.Config) error {
-	// Active handlers may finish independently of the signal that stops accepting requests.
+	// Keep request contexts alive during graceful shutdown.
 	requests, cancelRequests := context.WithCancel(context.Background())
 	defer cancelRequests()
 	srv := &http.Server{

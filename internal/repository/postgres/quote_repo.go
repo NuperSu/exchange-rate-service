@@ -29,7 +29,7 @@ func (r *QuoteRepository) Ping(ctx context.Context) error {
 	return r.pool.Ping(ctx)
 }
 
-// EnqueueUpdate checks the key before pair deduplication. Only a new job needs a worker notification.
+// EnqueueUpdate checks the idempotency key first. It returns true only when it creates a job.
 func (r *QuoteRepository) EnqueueUpdate(
 	ctx context.Context,
 	pair domain.CurrencyPair,
@@ -98,7 +98,7 @@ func (r *QuoteRepository) EnqueueUpdate(
 			return domain.QuoteUpdate{}, false, err
 		}
 		if !inserted {
-			// Release the connection before reloading the concurrent winner.
+			// Another request stored this key first. Release the connection before looking up its update.
 			_ = tx.Rollback(ctx)
 			return r.mustFindByIdempotencyKey(ctx, idempotencyKey, pair)
 		}
@@ -142,7 +142,7 @@ func (r *QuoteRepository) GetLatestByPair(ctx context.Context, pair domain.Curre
 	return latest, nil
 }
 
-// ClaimNextPending returns nil when no pending job is due and no processing lease has expired.
+// ClaimNextPending skips locked rows and returns nil if no due job or expired lease is available.
 func (r *QuoteRepository) ClaimNextPending(ctx context.Context, leaseDuration time.Duration) (*domain.ClaimedJob, error) {
 	const query = `
 		WITH next_job AS (
