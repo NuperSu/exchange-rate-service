@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"mime"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -242,6 +243,8 @@ func (h *Handler) decodeUpdateRequest(w http.ResponseWriter, r *http.Request, ds
 
 	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		h.writeError(w, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "request body exceeds the 64 KiB limit")
+	} else if timeout, ok := errors.AsType[net.Error](err); ok && timeout.Timeout() {
+		h.handleDomainError(w, context.DeadlineExceeded)
 	} else {
 		h.writeError(w, http.StatusBadRequest, "INVALID_JSON", "request body must be a single JSON object containing only currency_pair")
 	}

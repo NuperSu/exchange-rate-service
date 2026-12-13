@@ -21,7 +21,8 @@ func Serve(ctx context.Context, listener net.Listener, handler http.Handler, cfg
 			defer cancel()
 			handler.ServeHTTP(w, r.WithContext(requestCtx))
 		}),
-		ReadTimeout:  cfg.HTTPReadTimeout,
+		// A context deadline alone cannot interrupt a blocked request body read.
+		ReadTimeout:  min(cfg.HTTPReadTimeout, cfg.HTTPRequestTimeout),
 		WriteTimeout: cfg.HTTPWriteTimeout,
 		IdleTimeout:  cfg.HTTPIdleTimeout,
 	}

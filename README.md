@@ -102,7 +102,9 @@ See [`.env.example`](.env.example) for the defaults. Compose reads `.env` and bu
 
 The binary reads environment variables from your shell. Export `DATABASE_URL` and `HTTP_ADDR` there if you need to override the defaults.
 
-Keep `HTTP_REQUEST_TIMEOUT` below `HTTP_WRITE_TIMEOUT` so the server has time to return HTTP 503 if a database wait times out. `WORKER_LEASE_DURATION` must exceed `FRANKFURTER_TIMEOUT` by more than five seconds to allow time for database writes.
+The server uses the shorter of `HTTP_READ_TIMEOUT` and `HTTP_REQUEST_TIMEOUT` to read the headers and body. Keep `HTTP_REQUEST_TIMEOUT` below `HTTP_WRITE_TIMEOUT` so the server has time to return HTTP 503 if a body read or database wait times out.
+
+`WORKER_LEASE_DURATION` must exceed `FRANKFURTER_TIMEOUT` by more than five seconds to allow time for database writes.
 
 Set `SHUTDOWN_TIMEOUT` to at least five seconds. During shutdown, workers have five seconds to save a result or release a job for retry while active HTTP requests finish. At the deadline, the server closes remaining connections and cancels their database work.
 
