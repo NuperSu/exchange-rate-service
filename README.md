@@ -50,7 +50,7 @@ A completed update includes the price and the UTC time when the worker fetched i
   "id": "0195a1b2-7c8d-7000-8000-000000000001",
   "currency_pair": "EUR/MXN",
   "status": "completed",
-  "price": "21.51700",
+  "price": "21.517",
   "updated_at": "2026-12-12T00:00:01.123456Z",
   "created_at": "2026-12-12T00:00:00Z"
 }
@@ -86,7 +86,7 @@ Workers retry temporary failures with exponential backoff. Interrupted attempts 
 
 The worker checks that both currencies match the request, then saves the price and fetch time in one update. A partial index on completed rows helps PostgreSQL find the most recent `updated_at` for a pair. If two timestamps match, the larger update ID wins. The service keeps updates and idempotency keys indefinitely, so the index grows with the history.
 
-The service reads rates as `json.Number`, uses `shopspring/decimal` in Go and stores prices as PostgreSQL `NUMERIC`. JSON responses use decimal strings to preserve fractional digits and trailing zeros, such as `"0.00005441700"`.
+Frankfurter [rounds blended rates](https://frankfurter.dev/methodology/) before sending them. The service reads the rate as `json.Number`, converts it to `shopspring/decimal` and stores it as PostgreSQL `NUMERIC`. The API returns the value as a decimal string without further rounding.
 
 ## Local development
 
