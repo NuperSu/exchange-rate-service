@@ -3,10 +3,11 @@ info:
   title: Exchange Rate Service API
   version: 1.0.0
   description: |
-    Asynchronous currency exchange rate quote service backed by PostgreSQL and the Frankfurter API.
+    Request a refresh and poll the path in the `Location` header until the update completes or fails.
+    To read the last successful rate without requesting a refresh, use `GET /api/v1/quotes/latest`.
 
-    Clients request a quote update via `POST /api/v1/quotes/updates`, immediately receiving an update ID (`202 Accepted`),
-    while a background worker fetches and persists the latest rate asynchronously.
+    Prices are decimal strings. For `EUR/MXN`, the price is the number of Mexican pesos per euro.
+    Every response includes an `X-Request-ID` that you can use to find the request in the server logs.
 servers:
   - url: /
     description: Current server origin
@@ -21,13 +22,22 @@ paths:
       tags: [Quotes]
       summary: Request an asynchronous quote update
       description: |
-        Enqueues a background quote refresh for the specified currency pair and returns an update identifier immediately.
-        Supports client-supplied `Idempotency-Key` headers and configurable in-flight deduplication per currency pair.
+        The service returns an update ID without waiting for a worker to fetch the rate from Frankfurter.
+        By default, requests for the same pair share a pending or processing update, even without
+        an idempotency key. The server can disable this in-flight deduplication.
+
+        Send one JSON object with only `currency_pair`. The request body limit is 64 KiB.
       parameters:
         - name: Idempotency-Key
           in: header
           required: false
-          description: Optional valid UTF-8 idempotency token (max 128 bytes). Retrying with the same key and pair returns the original update ID; reusing a key with a different pair returns 409 Conflict.
+          description: |
+            Reuse the same key and currency pair after a timeout to retrieve the original update,
+            even if it has completed or failed. Reusing a key for another pair returns `409 Conflict`.
+
+            The key must be valid UTF-8. The service trims surrounding whitespace and treats
+            an empty result as an omitted key. After trimming, the key must fit in 128 bytes
+            and contain no control characters.
           schema:
             type: string
             example: 550e8400-e29b-41d4-a716-446655440000
@@ -39,17 +49,16 @@ paths:
               $ref: '#/components/schemas/CreateQuoteUpdateRequest'
       responses:
         '202':
-          description: Quote update accepted for asynchronous processing (or matched existing idempotent/in-flight update)
+          description: A new or existing update and its current status.
           headers:
             Location:
-              description: URL of the quote update resource, including when an existing update is returned
+              description: Path to poll for this update, including on replay.
+              required: true
               schema:
                 type: string
                 example: /api/v1/quotes/updates/0195a1b2-7c8d-7000-8000-000000000001
             X-Request-ID:
-              description: Request identifier also included in the server request log
-              schema:
-                type: string
+              $ref: '#/components/headers/RequestID'
           content:
             application/json:
               schema:
@@ -61,6 +70,9 @@ paths:
                 created_at: '2026-12-12T00:00:00Z'
         '400':
           description: Invalid request body, malformed/unsupported currency pair, or invalid idempotency key
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
           content:
             application/json:
               schema:
@@ -71,6 +83,9 @@ paths:
                   message: 'unsupported currency: GBP is not supported (allowed: EUR, MXN, USD)'
         '409':
           description: Idempotency-Key was already used for a different currency pair
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
           content:
             application/json:
               schema:
@@ -81,6 +96,9 @@ paths:
                   message: idempotency key reused with different request parameters
         '413':
           description: Request body exceeds the 64 KiB limit
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
           content:
             application/json:
               schema:
@@ -91,6 +109,9 @@ paths:
                   message: request body exceeds the 64 KiB limit
         '415':
           description: Request Content-Type is missing or is not application/json
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
           content:
             application/json:
               schema:
@@ -100,15 +121,7 @@ paths:
                   code: UNSUPPORTED_MEDIA_TYPE
                   message: Content-Type must be application/json
         '500':
-          description: Internal server error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-              example:
-                error:
-                  code: INTERNAL_ERROR
-                  message: an unexpected error occurred
+          $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/RequestTimeout'
 
@@ -116,7 +129,9 @@ paths:
     get:
       tags: [Quotes]
       summary: Get quote by update ID
-      description: Returns the current status, exact decimal price (once completed), and update timestamp for the specified update ID.
+      description: |
+        Poll while the status is `pending` or `processing`. A completed update includes `price`
+        and `updated_at`. A failed update includes `error`. Both terminal states return HTTP 200.
       parameters:
         - name: id
           in: path
@@ -129,19 +144,36 @@ paths:
       responses:
         '200':
           description: Quote update details
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/QuoteUpdateResponse'
-              example:
-                id: 0195a1b2-7c8d-7000-8000-000000000001
-                currency_pair: EUR/MXN
-                status: completed
-                price: '21.517'
-                updated_at: '2026-12-12T00:00:01Z'
-                created_at: '2026-12-12T00:00:00Z'
+              examples:
+                completed:
+                  summary: Rate fetched successfully
+                  value:
+                    id: 0195a1b2-7c8d-7000-8000-000000000001
+                    currency_pair: EUR/MXN
+                    status: completed
+                    price: '21.51700'
+                    updated_at: '2026-12-12T00:00:01.123456Z'
+                    created_at: '2026-12-12T00:00:00Z'
+                failed:
+                  summary: Refresh failed
+                  value:
+                    id: 0195a1b2-7c8d-7000-8000-000000000002
+                    currency_pair: EUR/MXN
+                    status: failed
+                    error: quote update failed
+                    created_at: '2026-12-12T00:01:00Z'
         '400':
           description: Invalid UUID format
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
           content:
             application/json:
               schema:
@@ -152,6 +184,9 @@ paths:
                   message: id must be a valid UUID
         '404':
           description: Quote update not found
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
           content:
             application/json:
               schema:
@@ -161,40 +196,48 @@ paths:
                   code: NOT_FOUND
                   message: requested quote was not found
         '500':
-          description: Internal server error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-              example:
-                error:
-                  code: INTERNAL_ERROR
-                  message: an unexpected error occurred
+          $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/RequestTimeout'
 
   /api/v1/quotes/latest:
     get:
       tags: [Quotes]
-      summary: Get latest quote value for a currency pair
-      description: Returns the most recently completed price and update timestamp for the requested currency pair.
+      summary: Get the latest successful quote for a currency pair
+      description: |
+        Returns the completed update with the most recent fetch time (`updated_at`).
+        If fetch times match, the larger update ID wins. Pending, processing and failed
+        updates leave the last successful quote available. This request never starts a refresh.
       parameters:
         - name: pair
           in: query
           required: true
-          description: Currency pair in BASE/QUOTE format (e.g., EUR/MXN)
+          description: |
+            Use two distinct supported codes in BASE/QUOTE order, such as `EUR/MXN`.
+            Each code must contain three ASCII letters. The service trims whitespace
+            around each code and converts it to uppercase.
           schema:
-            type: string
-            example: EUR/MXN
+            $ref: '#/components/schemas/CurrencyPairInput'
       responses:
         '200':
           description: Latest completed quote for the currency pair
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/LatestQuoteResponse'
+              example:
+                id: 0195a1b2-7c8d-7000-8000-000000000001
+                currency_pair: EUR/MXN
+                price: '21.51700'
+                updated_at: '2026-12-12T00:00:01.123456Z'
         '400':
           description: Missing, malformed, or unsupported currency pair
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
           content:
             application/json:
               schema:
@@ -205,6 +248,9 @@ paths:
                   message: "query parameter 'pair' is required (e.g., ?pair=EUR/MXN)"
         '404':
           description: No completed quote exists yet for this currency pair
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
           content:
             application/json:
               schema:
@@ -214,15 +260,7 @@ paths:
                   code: NOT_FOUND
                   message: requested quote was not found
         '500':
-          description: Internal server error
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorResponse'
-              example:
-                error:
-                  code: INTERNAL_ERROR
-                  message: an unexpected error occurred
+          $ref: '#/components/responses/InternalError'
         '503':
           $ref: '#/components/responses/RequestTimeout'
 
@@ -233,10 +271,14 @@ paths:
       responses:
         '200':
           description: Service process is alive
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
           content:
             application/json:
               schema:
                 type: object
+                required: [status]
                 properties:
                   status:
                     type: string
@@ -249,16 +291,23 @@ paths:
       responses:
         '200':
           description: Service and database connection are ready
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
           content:
             application/json:
               schema:
                 type: object
+                required: [status]
                 properties:
                   status:
                     type: string
                     example: ready
         '503':
           description: Database is unreachable
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestID'
           content:
             application/json:
               schema:
@@ -269,9 +318,31 @@ paths:
                   message: database is not reachable
 
 components:
+  headers:
+    RequestID:
+      description: Identifier recorded in the server request log.
+      required: true
+      schema:
+        type: string
   responses:
+    InternalError:
+      description: Internal server error
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestID'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            error:
+              code: INTERNAL_ERROR
+              message: an unexpected error occurred
     RequestTimeout:
       description: Request processing exceeded its deadline
+      headers:
+        X-Request-ID:
+          $ref: '#/components/headers/RequestID'
       content:
         application/json:
           schema:
@@ -281,19 +352,43 @@ components:
               code: SERVICE_UNAVAILABLE
               message: request deadline exceeded
   schemas:
+    CurrencyPairInput:
+      type: string
+      description: |
+        Use two distinct supported codes in BASE/QUOTE order. Each code must contain three
+        ASCII letters. The service trims whitespace around each code and converts it to
+        uppercase. The default currencies are USD, EUR and MXN.
+      example: EUR/MXN
+
+    CurrencyPair:
+      type: string
+      description: Normalized currency pair in BASE/QUOTE order.
+      pattern: '^[A-Z]{3}/[A-Z]{3}$'
+      example: EUR/MXN
+
+    Price:
+      type: string
+      description: Units of the quote currency per unit of the base currency, preserving fractional trailing zeros.
+      example: '21.51700'
+
+    FetchedAt:
+      type: string
+      format: date-time
+      description: UTC time when the worker fetched the rate, including fractional seconds when available.
+      example: '2026-12-12T00:00:01.123456Z'
+
     CreateQuoteUpdateRequest:
       type: object
       additionalProperties: false
-      required:
-        - currency_pair
+      required: [currency_pair]
       properties:
         currency_pair:
-          type: string
-          description: 'Currency pair in BASE/QUOTE format (default supported currencies: USD, EUR, MXN)'
-          example: EUR/MXN
+          $ref: '#/components/schemas/CurrencyPairInput'
 
     QuoteUpdateResponse:
       type: object
+      description: |
+        Only completed updates include `price` and `updated_at`. Only failed updates include `error`.
       required:
         - id
         - currency_pair
@@ -305,26 +400,20 @@ components:
           format: uuid
           example: 0195a1b2-7c8d-7000-8000-000000000001
         currency_pair:
-          type: string
-          example: EUR/MXN
+          $ref: '#/components/schemas/CurrencyPair'
         status:
           type: string
           enum: [pending, processing, completed, failed]
           example: completed
         price:
-          type: string
-          description: Exact decimal exchange rate as returned by the provider, preserving its decimal scale (present when status is completed)
-          example: '21.517'
+          $ref: '#/components/schemas/Price'
         updated_at:
-          type: string
-          format: date-time
-          description: UTC timestamp when the rate was fetched and persisted (present when status is completed)
-          example: '2026-12-12T00:00:01Z'
+          $ref: '#/components/schemas/FetchedAt'
         error:
           type: string
-          description: Generic failure message (present when status is failed)
           example: quote update failed
         created_at:
+          description: UTC time when the service created the update.
           type: string
           format: date-time
           example: '2026-12-12T00:00:00Z'
@@ -342,16 +431,11 @@ components:
           format: uuid
           example: 0195a1b2-7c8d-7000-8000-000000000001
         currency_pair:
-          type: string
-          example: EUR/MXN
+          $ref: '#/components/schemas/CurrencyPair'
         price:
-          type: string
-          description: Exact decimal exchange rate as returned by the provider, preserving its decimal scale
-          example: '21.517'
+          $ref: '#/components/schemas/Price'
         updated_at:
-          type: string
-          format: date-time
-          example: '2026-12-12T00:00:01Z'
+          $ref: '#/components/schemas/FetchedAt'
 
     ErrorResponse:
       type: object
