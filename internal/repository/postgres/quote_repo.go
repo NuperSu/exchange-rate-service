@@ -157,7 +157,7 @@ func (r *QuoteRepository) ClaimNextPending(ctx context.Context, leaseDuration ti
 		UPDATE quote_updates q
 		SET status = 'processing',
 		    attempts = q.attempts + 1,
-		    locked_until = NOW() + ($1 * INTERVAL '1 millisecond')
+		    locked_until = clock_timestamp() + ($1 * INTERVAL '1 millisecond')
 		FROM next_job
 		WHERE q.id = next_job.id
 		RETURNING q.id, q.currency_pair, q.attempts

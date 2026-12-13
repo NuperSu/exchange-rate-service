@@ -60,6 +60,55 @@ func TestIntegrationStaleLeaseCannotWrite(t *testing.T) {
 	}
 }
 
+func TestIntegrationLeaseStartsAfterLockWait(t *testing.T) {
+	repo, pool := setupTestRepo(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	lock, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Rollback(context.Background()) }()
+
+	// Prepare the claim before locking so execution, not statement preparation, waits.
+	const lease = time.Minute
+	if _, err := repo.ClaimNextPending(ctx, lease); err != nil {
+		t.Fatal(err)
+	}
+	pair := domain.CurrencyPair{Base: "EUR", Quote: "USD"}
+	job, _, err := repo.EnqueueUpdate(ctx, pair, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lock.Exec(ctx, "LOCK TABLE quote_updates IN SHARE MODE"); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := repo.ClaimNextPending(ctx, lease)
+		done <- err
+	}()
+	waitForBlockedQuery(t, ctx, lock)
+	var beforeRelease time.Time
+	if err := lock.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&beforeRelease); err != nil {
+		t.Fatal(err)
+	}
+	if err := lock.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	var until time.Time
+	if err := pool.QueryRow(ctx, "SELECT locked_until FROM quote_updates WHERE id = $1", job.ID).Scan(&until); err != nil {
+		t.Fatal(err)
+	}
+	if until.Before(beforeRelease.Add(lease)) {
+		t.Fatalf("lease started at %v while the claim was still blocked at %v", until.Add(-lease), beforeRelease)
+	}
+}
+
 func TestIntegrationClaimSkipsLockedRow(t *testing.T) {
 	repo, pool := setupTestRepo(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
