@@ -134,6 +134,12 @@ func TestCreateQuoteUpdateErrors(t *testing.T) {
 			wantCode:   "INVALID_JSON",
 		},
 		{
+			name:       "multiple objects",
+			body:       `{"currency_pair":"EUR/MXN"} {}`,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   "INVALID_JSON",
+		},
+		{
 			name:       "unknown field",
 			body:       `{"currency_pair":"EUR/MXN","extra":1}`,
 			wantStatus: http.StatusBadRequest,
@@ -189,17 +195,17 @@ func TestCreateQuoteUpdateBodyLimit(t *testing.T) {
 		return domain.QuoteUpdate{}, nil
 	}}
 	router := NewRouter(NewHandler(svc, stubReadiness{}, testLogger()))
-	body := `{"currency_pair":"EUR/MXN"}` + strings.Repeat(" ", maxRequestBodyBytes)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/quotes/updates", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-	if rec.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("status = %d, want 413 (body: %s)", rec.Code, rec.Body.String())
-	}
-	var got errorEnvelope
-	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got.Error.Code != "PAYLOAD_TOO_LARGE" {
-		t.Fatalf("response = %s, want PAYLOAD_TOO_LARGE JSON", rec.Body.String())
+	const valid = `{"currency_pair":"EUR/MXN"}`
+	padding := strings.Repeat(" ", maxRequestBodyBytes-len(valid)+1)
+	for _, body := range []string{padding + valid, valid + padding} {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/quotes/updates", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		var got errorEnvelope
+		if rec.Code != http.StatusRequestEntityTooLarge || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.Error.Code != "PAYLOAD_TOO_LARGE" {
+			t.Fatalf("expected 413 PAYLOAD_TOO_LARGE, got %d %s", rec.Code, rec.Body.String())
+		}
 	}
 }
 

@@ -24,8 +24,6 @@ const (
 	readyCheckTimeout   = 3 * time.Second
 )
 
-var errRequestBodyTooLarge = errors.New("request body exceeds the 64 KiB limit")
-
 type QuoteService interface {
 	RequestUpdate(ctx context.Context, rawPair, rawIdempotencyKey string) (domain.QuoteUpdate, error)
 	GetUpdateByID(ctx context.Context, id uuid.UUID) (domain.QuoteUpdate, error)
@@ -90,12 +88,7 @@ func (h *Handler) CreateQuoteUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req createQuoteUpdateRequest
-	if err := decodeJSONBody(w, r, &req); err != nil {
-		if errors.Is(err, errRequestBodyTooLarge) {
-			h.writeError(w, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "request body exceeds the 64 KiB limit")
-			return
-		}
-		h.writeError(w, http.StatusBadRequest, "INVALID_JSON", err.Error())
+	if !h.decodeJSONBody(w, r, &req) {
 		return
 	}
 
@@ -240,28 +233,26 @@ func (h *Handler) writeJSON(w http.ResponseWriter, status int, payload any) {
 	}
 }
 
-func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) error {
+func (h *Handler) decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) bool {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBodyBytes))
 	dec.DisallowUnknownFields()
 
-	if err := dec.Decode(dst); err != nil {
-		if isMaxBytesError(err) {
-			return errRequestBodyTooLarge
+	err := dec.Decode(dst)
+	message := "request body must be valid JSON"
+	if err == nil {
+		err = dec.Decode(&struct{}{})
+		if err == io.EOF {
+			return true
 		}
-		return errors.New("request body must be valid JSON")
+		message = "request body must contain a single JSON object"
 	}
-	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		if isMaxBytesError(err) {
-			return errRequestBodyTooLarge
-		}
-		return errors.New("request body must contain a single JSON object")
-	}
-	return nil
-}
 
-func isMaxBytesError(err error) bool {
-	var maxBytesErr *http.MaxBytesError
-	return errors.As(err, &maxBytesErr)
+	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+		h.writeError(w, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "request body exceeds the 64 KiB limit")
+	} else {
+		h.writeError(w, http.StatusBadRequest, "INVALID_JSON", message)
+	}
+	return false
 }
 
 func toQuoteUpdateResponse(u domain.QuoteUpdate) quoteUpdateResponse {
