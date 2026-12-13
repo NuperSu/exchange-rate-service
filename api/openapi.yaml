@@ -23,6 +23,7 @@ paths:
       summary: Request a quote update
       description: |
         Send one JSON object containing only `currency_pair` (64 KiB maximum).
+        The field name is case-sensitive and must appear exactly once.
         The service returns an ID without waiting for Frankfurter.
 
         By default, requests for the same pair share a pending or processing update,
@@ -136,10 +137,12 @@ paths:
         - name: id
           in: path
           required: true
-          description: Update ID from the POST response.
+          description: Update ID from the POST response in 36-character hyphenated UUID format.
           schema:
             type: string
             format: uuid
+            minLength: 36
+            maxLength: 36
             example: 0195a1b2-7c8d-7000-8000-000000000001
       responses:
         '200':

@@ -146,6 +146,24 @@ func TestCreateQuoteUpdateErrors(t *testing.T) {
 			wantCode:   "INVALID_JSON",
 		},
 		{
+			name:       "duplicate field",
+			body:       `{"currency_pair":"EUR/MXN","currency_pair":"USD/EUR"}`,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   "INVALID_JSON",
+		},
+		{
+			name:       "incorrectly cased field",
+			body:       `{"CURRENCY_PAIR":"EUR/MXN"}`,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   "INVALID_JSON",
+		},
+		{
+			name:       "conflicting field casing",
+			body:       `{"currency_pair":"EUR/MXN","CURRENCY_PAIR":"USD/EUR"}`,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   "INVALID_JSON",
+		},
+		{
 			name:       "unsupported currency",
 			body:       `{"currency_pair":"GBP/MXN"}`,
 			svcErr:     domain.ErrUnsupportedCurrency,
@@ -251,14 +269,22 @@ func TestGetQuoteByID(t *testing.T) {
 		}
 	})
 
-	t.Run("invalid uuid", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/quotes/updates/not-a-uuid", nil)
-		rec := httptest.NewRecorder()
-		router.ServeHTTP(rec, req)
-		if rec.Code != http.StatusBadRequest {
-			t.Errorf("status = %d, want 400", rec.Code)
-		}
-	})
+	for _, rawID := range []string{
+		"not-a-uuid",
+		strings.Repeat("z", 36),
+		"x" + updateID.String() + "y",
+		strings.ReplaceAll(updateID.String(), "-", ""),
+		"urn:uuid:" + updateID.String(),
+	} {
+		t.Run("invalid uuid "+rawID, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/quotes/updates/"+rawID, nil)
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Errorf("status = %d, want 400", rec.Code)
+			}
+		})
+	}
 
 	t.Run("not found", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/quotes/updates/"+uuid.New().String(), nil)

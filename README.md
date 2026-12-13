@@ -26,7 +26,7 @@ curl -i "$base/api/v1/quotes/updates" \
   -d '{"currency_pair":"EUR/MXN"}'
 ```
 
-Send only `currency_pair` in the JSON body. The `202 Accepted` response includes the update ID and a `Location` header. Use `X-Request-ID` to find the request in the server logs.
+Send only `currency_pair` in the JSON body. The field name is case-sensitive and must appear exactly once. The `202 Accepted` response includes the update ID and a `Location` header. Use `X-Request-ID` to find the request in the server logs.
 
 ```json
 {

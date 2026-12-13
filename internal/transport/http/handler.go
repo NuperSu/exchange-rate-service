@@ -3,8 +3,8 @@ package httptransport
 import (
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
-	"io"
 	"log/slog"
 	"mime"
 	"net/http"
@@ -88,7 +88,7 @@ func (h *Handler) CreateQuoteUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req createQuoteUpdateRequest
-	if !h.decodeJSONBody(w, r, &req) {
+	if !h.decodeUpdateRequest(w, r, &req) {
 		return
 	}
 
@@ -104,9 +104,9 @@ func (h *Handler) CreateQuoteUpdate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) GetQuoteByID(w http.ResponseWriter, r *http.Request) {
-	rawID := strings.TrimSpace(chi.URLParam(r, "id"))
-	id, err := uuid.Parse(rawID)
-	if err != nil {
+	rawID := chi.URLParam(r, "id")
+	var id uuid.UUID
+	if len(rawID) != 36 || id.UnmarshalText([]byte(rawID)) != nil {
 		h.writeError(w, http.StatusBadRequest, "INVALID_UPDATE_ID", "id must be a valid UUID")
 		return
 	}
@@ -233,24 +233,17 @@ func (h *Handler) writeJSON(w http.ResponseWriter, status int, payload any) {
 	}
 }
 
-func (h *Handler) decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) bool {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequestBodyBytes))
-	dec.DisallowUnknownFields()
-
-	err := dec.Decode(dst)
-	message := "request body must be valid JSON"
+func (h *Handler) decodeUpdateRequest(w http.ResponseWriter, r *http.Request, dst *createQuoteUpdateRequest) bool {
+	body := http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
+	err := jsonv2.UnmarshalRead(body, dst, jsonv2.RejectUnknownMembers(true))
 	if err == nil {
-		err = dec.Decode(&struct{}{})
-		if err == io.EOF {
-			return true
-		}
-		message = "request body must contain a single JSON object"
+		return true
 	}
 
 	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		h.writeError(w, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "request body exceeds the 64 KiB limit")
 	} else {
-		h.writeError(w, http.StatusBadRequest, "INVALID_JSON", message)
+		h.writeError(w, http.StatusBadRequest, "INVALID_JSON", "request body must be a single JSON object containing only currency_pair")
 	}
 	return false
 }
