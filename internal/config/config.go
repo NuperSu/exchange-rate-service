@@ -96,9 +96,6 @@ func (c *Config) Validate() error {
 	if c.WorkerPollInterval <= 0 {
 		return fmt.Errorf("WORKER_POLL_INTERVAL must be > 0")
 	}
-	if c.WorkerLeaseDuration <= 0 {
-		return fmt.Errorf("WORKER_LEASE_DURATION must be > 0")
-	}
 	if c.WorkerMaxAttempts < 1 {
 		return fmt.Errorf("WORKER_MAX_ATTEMPTS must be >= 1")
 	}

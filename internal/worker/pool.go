@@ -74,13 +74,8 @@ func (p *Pool) Start(ctx context.Context) {
 		slog.Int("max_attempts", p.cfg.MaxAttempts),
 	)
 
-	for i := 0; i < p.cfg.WorkerCount; i++ {
-		workerID := i + 1
-		p.wg.Add(1)
-		go func() {
-			defer p.wg.Done()
-			p.runWorker(ctx, workerID)
-		}()
+	for i := range p.cfg.WorkerCount {
+		p.wg.Go(func() { p.runWorker(ctx, i+1) })
 	}
 }
 
@@ -190,12 +185,6 @@ func (p *Pool) processJob(ctx context.Context, workerID int, job domain.ClaimedJ
 }
 
 func (p *Pool) retryDelay(attempt int) time.Duration {
-	if attempt < 1 {
-		attempt = 1
-	}
-	shift := attempt - 1
-	if shift > 6 {
-		shift = 6
-	}
-	return p.cfg.RetryBaseDelay * time.Duration(1<<shift)
+	shift := min(max(attempt, 1)-1, 6)
+	return p.cfg.RetryBaseDelay << shift
 }

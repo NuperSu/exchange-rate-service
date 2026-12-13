@@ -330,3 +330,13 @@ func TestLostLeaseCompletionDoesNotRetry(t *testing.T) {
 		t.Fatal("lost lease triggered another write")
 	}
 }
+
+func TestRetryDelay(t *testing.T) {
+	pool := &Pool{cfg: Config{RetryBaseDelay: 2 * time.Second}}
+	for attempt, seconds := range []int{2, 2, 4, 8, 16, 32, 64, 128, 128} {
+		want := time.Duration(seconds) * time.Second
+		if got := pool.retryDelay(attempt); got != want {
+			t.Errorf("attempt %d: delay = %v, want %v", attempt, got, want)
+		}
+	}
+}

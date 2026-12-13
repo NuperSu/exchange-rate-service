@@ -163,6 +163,10 @@ func TestValidateErrors(t *testing.T) {
 			env:  map[string]string{"FRANKFURTER_BASE_URL": "not-a-url"},
 		},
 		{
+			name: "zero lease",
+			env:  map[string]string{"WORKER_LEASE_DURATION": "0s"},
+		},
+		{
 			name: "lease does not exceed provider timeout and persistence margin",
 			env:  map[string]string{"WORKER_LEASE_DURATION": "15s", "FRANKFURTER_TIMEOUT": "10s"},
 		},
