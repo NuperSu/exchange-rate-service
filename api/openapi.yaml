@@ -6,7 +6,8 @@ info:
     Request a refresh with `POST /api/v1/quotes/updates`, then poll the path in the `Location` header.
     To read the last successful rate directly, use `GET /api/v1/quotes/latest`.
 
-    Prices are decimal strings. For `EUR/MXN`, the price is the number of Mexican pesos per euro.
+    Prices are decimal strings representing the midpoint of the AwesomeAPI bid and ask.
+    For `EUR/MXN`, the price is the number of Mexican pesos per euro.
     Use the `X-Request-ID` response header to find a request in the server logs.
 servers:
   - url: /
@@ -24,7 +25,7 @@ paths:
       description: |
         Send one JSON object containing only `currency_pair` (64 KiB maximum).
         The field name is case-sensitive and must appear exactly once.
-        The service returns an ID without waiting for Frankfurter.
+        The service returns an ID without waiting for AwesomeAPI.
 
         By default, requests for the same pair share a pending or processing update,
         even without a key. If the server allows concurrent updates for a pair, retries
@@ -161,7 +162,7 @@ paths:
                     id: 0195a1b2-7c8d-7000-8000-000000000001
                     currency_pair: EUR/MXN
                     status: completed
-                    price: '21.517'
+                    price: '21.4740'
                     updated_at: '2026-12-12T00:00:01.123456Z'
                     created_at: '2026-12-12T00:00:00Z'
                 failed:
@@ -231,7 +232,7 @@ paths:
               example:
                 id: 0195a1b2-7c8d-7000-8000-000000000001
                 currency_pair: EUR/MXN
-                price: '21.517'
+                price: '21.4740'
                 updated_at: '2026-12-12T00:00:01.123456Z'
         '400':
           description: Missing, malformed, or unsupported currency pair
@@ -368,8 +369,8 @@ components:
 
     Price:
       type: string
-      description: Price of one unit of the base currency in the quote currency. The number of decimal places varies.
-      example: '21.517'
+      description: Exact midpoint of the bid and ask in quote currency per unit of base currency. The number of decimal places varies.
+      example: '21.4740'
 
     FetchedAt:
       type: string

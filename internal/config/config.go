@@ -36,8 +36,9 @@ type Config struct {
 	WorkerMaxAttempts    int           `env:"WORKER_MAX_ATTEMPTS" envDefault:"3"`
 	WorkerRetryBaseDelay time.Duration `env:"WORKER_RETRY_BASE_DELAY" envDefault:"2s"`
 
-	FrankfurterBaseURL string        `env:"FRANKFURTER_BASE_URL" envDefault:"https://api.frankfurter.dev"`
-	FrankfurterTimeout time.Duration `env:"FRANKFURTER_TIMEOUT" envDefault:"10s"`
+	AwesomeAPIBaseURL string        `env:"AWESOMEAPI_BASE_URL" envDefault:"https://economia.awesomeapi.com.br"`
+	AwesomeAPITimeout time.Duration `env:"AWESOMEAPI_TIMEOUT" envDefault:"10s"`
+	AwesomeAPIKey     string        `env:"AWESOMEAPI_KEY"`
 }
 
 func Load() (Config, error) {
@@ -102,15 +103,15 @@ func (c *Config) Validate() error {
 	if c.WorkerRetryBaseDelay <= 0 {
 		return fmt.Errorf("WORKER_RETRY_BASE_DELAY must be > 0")
 	}
-	parsedBaseURL, err := url.Parse(strings.TrimSpace(c.FrankfurterBaseURL))
+	parsedBaseURL, err := url.Parse(strings.TrimSpace(c.AwesomeAPIBaseURL))
 	if err != nil || (parsedBaseURL.Scheme != "http" && parsedBaseURL.Scheme != "https") || parsedBaseURL.Host == "" {
-		return fmt.Errorf("FRANKFURTER_BASE_URL must be a valid http or https URL")
+		return fmt.Errorf("AWESOMEAPI_BASE_URL must be a valid http or https URL")
 	}
-	if c.FrankfurterTimeout <= 0 {
-		return fmt.Errorf("FRANKFURTER_TIMEOUT must be > 0")
+	if c.AwesomeAPITimeout <= 0 {
+		return fmt.Errorf("AWESOMEAPI_TIMEOUT must be > 0")
 	}
-	if c.WorkerLeaseDuration <= c.FrankfurterTimeout+worker.PersistShutdownTimeout {
-		return fmt.Errorf("WORKER_LEASE_DURATION must exceed FRANKFURTER_TIMEOUT by more than %s", worker.PersistShutdownTimeout)
+	if c.WorkerLeaseDuration <= c.AwesomeAPITimeout+worker.PersistShutdownTimeout {
+		return fmt.Errorf("WORKER_LEASE_DURATION must exceed AWESOMEAPI_TIMEOUT by more than %s", worker.PersistShutdownTimeout)
 	}
 
 	normalized, err := domain.NormalizeCurrencies(c.SupportedCurrencies)

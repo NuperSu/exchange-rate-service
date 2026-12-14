@@ -42,8 +42,9 @@ services:
       WORKER_LEASE_DURATION:
       WORKER_MAX_ATTEMPTS:
       WORKER_RETRY_BASE_DELAY:
-      FRANKFURTER_BASE_URL:
-      FRANKFURTER_TIMEOUT:
+      AWESOMEAPI_BASE_URL:
+      AWESOMEAPI_TIMEOUT:
+      AWESOMEAPI_KEY:
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/readyz >/dev/null 2>&1"]
       interval: 5s

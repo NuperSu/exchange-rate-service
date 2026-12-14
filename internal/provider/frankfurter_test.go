@@ -1,3 +1,5 @@
+//go:build frankfurter
+
 package provider
 
 import (

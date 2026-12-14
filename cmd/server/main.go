@@ -52,7 +52,7 @@ func run() error {
 
 	repo := postgres.NewQuoteRepository(dbPool)
 	validator := domain.NewCurrencyValidator(cfg.SupportedCurrencies)
-	rateProvider := provider.NewFrankfurterClient(cfg.FrankfurterBaseURL, cfg.FrankfurterTimeout)
+	rateProvider := provider.NewAwesomeAPIClient(cfg.AwesomeAPIBaseURL, cfg.AwesomeAPITimeout, cfg.AwesomeAPIKey)
 
 	workerPool := worker.NewPool(repo, rateProvider, logger, worker.Config{
 		WorkerCount:    cfg.WorkerCount,

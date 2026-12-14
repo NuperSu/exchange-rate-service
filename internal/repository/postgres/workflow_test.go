@@ -26,11 +26,11 @@ func TestIntegrationHTTPWorkerRestart(t *testing.T) {
 			close(started)
 			<-r.Context().Done()
 		} else {
-			_, _ = w.Write([]byte(`{"base":"IDR","quote":"USD","rate":0.00005441700}`))
+			_, _ = w.Write([]byte(`{"IDRUSD":{"code":"IDR","codein":"USD","bid":"0.00005441699","ask":"0.00005441701"}}`))
 		}
 	}))
 	defer upstream.Close()
-	client := provider.NewFrankfurterClient(upstream.URL, 5*time.Second)
+	client := provider.NewAwesomeAPIClient(upstream.URL, 5*time.Second, "")
 	cfg := worker.Config{WorkerCount: 1, MaxAttempts: 2, LeaseDuration: time.Minute, PollInterval: time.Hour, RetryBaseDelay: time.Millisecond}
 	start := func() (*worker.Pool, func()) {
 		pool := worker.NewPool(repo, client, nil, cfg)

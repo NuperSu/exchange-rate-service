@@ -1,6 +1,6 @@
 # Exchange Rate Service
 
-This Go service fetches exchange rates from [Frankfurter](https://api.frankfurter.dev) in the background. Request a refresh and use its ID to check the result, or look up the last successful rate by currency pair.
+This Go service fetches bid and ask quotes from [AwesomeAPI](https://docs.awesomeapi.com.br/api-de-moedas) in the background and stores their midpoint as the exchange rate. Request a refresh and use its ID to check the result, or look up the last successful rate by currency pair.
 
 ## Run with Docker Compose
 
@@ -8,7 +8,9 @@ This Go service fetches exchange rates from [Frankfurter](https://api.frankfurte
 docker compose up --build
 ```
 
-Compose starts PostgreSQL and the API. On the first run, Goose creates the tables in an empty database. If several instances start together, a PostgreSQL advisory lock lets one run migrations at a time. Frankfurter requires no API key.
+Compose starts PostgreSQL and the API. On the first run, Goose creates the tables in an empty database. If several instances start together, a PostgreSQL advisory lock lets one run migrations at a time.
+
+The service works without an API key. AwesomeAPI caches unauthenticated requests. For authenticated requests, set `AWESOMEAPI_KEY` in your local `.env` file before starting Compose, or export it when running the binary directly. The client sends the key in the [`x-api-key` header](https://docs.awesomeapi.com.br/instrucoes-api-key).
 
 Try the API in [Swagger UI](http://localhost:8080/docs). The [OpenAPI spec](api/openapi.yaml) is available at `/openapi.yaml`. Use `/healthz` to check that the process is running and `/readyz` to check the database connection.
 
@@ -43,20 +45,20 @@ Poll the path from your `Location` header while the status is `pending` or `proc
 curl "$base/api/v1/quotes/updates/0195a1b2-7c8d-7000-8000-000000000001"
 ```
 
-A completed update includes the price and the UTC time when the worker fetched it.
+A completed update includes the midpoint and the UTC time when the worker fetched the quote. For example, a bid of `21.4708` and an ask of `21.4772` give a price of `21.4740`.
 
 ```json
 {
   "id": "0195a1b2-7c8d-7000-8000-000000000001",
   "currency_pair": "EUR/MXN",
   "status": "completed",
-  "price": "21.517",
+  "price": "21.4740",
   "updated_at": "2026-12-12T00:00:01.123456Z",
   "created_at": "2026-12-12T00:00:00Z"
 }
 ```
 
-Frankfurter publishes reference rates, so separate updates may return the same price. If the refresh fails, the update has status `failed` and an `error` message.
+Separate refreshes may return the same price. If the refresh fails, the update has status `failed` and an `error` message.
 
 To read the last successful rate without starting a refresh, query the pair directly.
 
@@ -84,9 +86,9 @@ Workers retry temporary failures with exponential backoff. Interrupted attempts 
 
 ### Latest quote and decimal precision
 
-The worker checks that both currencies match the request, then saves the price and fetch time in one update. A partial index on completed rows helps PostgreSQL find the most recent `updated_at` for a pair. If two timestamps match, the larger update ID wins. The service keeps updates and idempotency keys indefinitely, so the index grows with the history.
+The client checks that both currencies match the request, both prices are positive and the bid does not exceed the ask. It calculates `(bid + ask) × 0.5` with `shopspring/decimal`. Only the midpoint is stored as PostgreSQL `NUMERIC`. The API returns a decimal string that preserves the greater of the two input scales, with one extra decimal place if needed for the exact midpoint.
 
-Frankfurter [rounds blended rates](https://frankfurter.dev/methodology/) before sending them. The service reads the rate as `json.Number`, converts it to `shopspring/decimal` and stores it as PostgreSQL `NUMERIC`. The API returns the value as a decimal string without further rounding.
+The worker saves the price and fetch time in one update. A partial index on completed rows helps PostgreSQL find the most recent `updated_at` for a pair. If two timestamps match, the larger update ID wins. The service keeps updates and idempotency keys indefinitely, so the index grows with the history.
 
 ## Local development
 
@@ -104,7 +106,7 @@ The binary reads environment variables from your shell. Export `DATABASE_URL` an
 
 The server uses the shorter of `HTTP_READ_TIMEOUT` and `HTTP_REQUEST_TIMEOUT` to read the headers and body. Keep `HTTP_REQUEST_TIMEOUT` below `HTTP_WRITE_TIMEOUT` so the server has time to return HTTP 503 if a body read or database wait times out.
 
-`WORKER_LEASE_DURATION` must exceed `FRANKFURTER_TIMEOUT` by more than five seconds to allow time for database writes.
+`WORKER_LEASE_DURATION` must exceed `AWESOMEAPI_TIMEOUT` by more than five seconds to allow time for database writes.
 
 Set `SHUTDOWN_TIMEOUT` to at least five seconds. During shutdown, workers have five seconds to save a result or release a job for retry while active HTTP requests finish. At the deadline, the server closes remaining connections and cancels their database work.
 

@@ -26,8 +26,9 @@ var allConfigEnvKeys = []string{
 	"WORKER_LEASE_DURATION",
 	"WORKER_MAX_ATTEMPTS",
 	"WORKER_RETRY_BASE_DELAY",
-	"FRANKFURTER_BASE_URL",
-	"FRANKFURTER_TIMEOUT",
+	"AWESOMEAPI_BASE_URL",
+	"AWESOMEAPI_TIMEOUT",
+	"AWESOMEAPI_KEY",
 }
 
 func clearConfigEnv(t *testing.T) {
@@ -59,8 +60,14 @@ func TestLoadDefaults(t *testing.T) {
 	if !cfg.InFlightDedupEnabled {
 		t.Errorf("InFlightDedupEnabled = false, want true")
 	}
-	if cfg.FrankfurterBaseURL != "https://api.frankfurter.dev" {
-		t.Errorf("FrankfurterBaseURL = %q, want https://api.frankfurter.dev", cfg.FrankfurterBaseURL)
+	if cfg.AwesomeAPIBaseURL != "https://economia.awesomeapi.com.br" {
+		t.Errorf("AwesomeAPIBaseURL = %q, want https://economia.awesomeapi.com.br", cfg.AwesomeAPIBaseURL)
+	}
+	if cfg.AwesomeAPITimeout != 10*time.Second {
+		t.Errorf("AwesomeAPITimeout = %v, want 10s", cfg.AwesomeAPITimeout)
+	}
+	if cfg.AwesomeAPIKey != "" {
+		t.Error("expected no AwesomeAPI key by default")
 	}
 	if len(cfg.SupportedCurrencies) != 3 {
 		t.Errorf("SupportedCurrencies = %v, want 3 currencies", cfg.SupportedCurrencies)
@@ -75,6 +82,9 @@ func TestLoadCustomEnv(t *testing.T) {
 	t.Setenv("SUPPORTED_CURRENCIES", "usd, eur, mxn, gbp, USD")
 	t.Setenv("WORKER_POLL_INTERVAL", "500ms")
 	t.Setenv("LOG_LEVEL", "warning")
+	t.Setenv("AWESOMEAPI_BASE_URL", "https://example.test/api")
+	t.Setenv("AWESOMEAPI_TIMEOUT", "7s")
+	t.Setenv("AWESOMEAPI_KEY", "test-key")
 
 	cfg, err := Load()
 	if err != nil {
@@ -95,6 +105,9 @@ func TestLoadCustomEnv(t *testing.T) {
 	}
 	if cfg.LogLevel.Level != slog.LevelWarn {
 		t.Errorf("LogLevel = %v, want WARN", cfg.LogLevel)
+	}
+	if cfg.AwesomeAPIBaseURL != "https://example.test/api" || cfg.AwesomeAPITimeout != 7*time.Second || cfg.AwesomeAPIKey != "test-key" {
+		t.Error("expected custom AwesomeAPI URL, timeout and key")
 	}
 	if !slices.Equal(cfg.SupportedCurrencies, []string{"EUR", "GBP", "MXN", "USD"}) {
 		t.Errorf("SupportedCurrencies = %v, want 4 deduplicated currencies", cfg.SupportedCurrencies)
@@ -159,8 +172,12 @@ func TestValidateErrors(t *testing.T) {
 			env:  map[string]string{"LOG_LEVEL": "debg"},
 		},
 		{
-			name: "invalid frankfurter base url",
-			env:  map[string]string{"FRANKFURTER_BASE_URL": "not-a-url"},
+			name: "invalid awesomeapi base url",
+			env:  map[string]string{"AWESOMEAPI_BASE_URL": "not-a-url"},
+		},
+		{
+			name: "zero awesomeapi timeout",
+			env:  map[string]string{"AWESOMEAPI_TIMEOUT": "0s"},
 		},
 		{
 			name: "zero lease",
@@ -168,7 +185,7 @@ func TestValidateErrors(t *testing.T) {
 		},
 		{
 			name: "lease does not exceed provider timeout and persistence margin",
-			env:  map[string]string{"WORKER_LEASE_DURATION": "15s", "FRANKFURTER_TIMEOUT": "10s"},
+			env:  map[string]string{"WORKER_LEASE_DURATION": "15s", "AWESOMEAPI_TIMEOUT": "10s"},
 		},
 	}
 
