@@ -15,7 +15,7 @@ import (
 const maxIdempotencyKeyLen = 128
 
 type QuoteStore interface {
-	EnqueueUpdate(ctx context.Context, pair domain.CurrencyPair, idempotencyKey string, dedupInFlight bool) (domain.QuoteUpdate, bool, error)
+	EnqueueUpdate(ctx context.Context, pair domain.CurrencyPair, idempotencyKey string) (domain.QuoteUpdate, bool, error)
 	GetUpdateByID(ctx context.Context, id uuid.UUID) (domain.QuoteUpdate, error)
 	GetLatestByPair(ctx context.Context, pair domain.CurrencyPair) (domain.LatestQuote, error)
 }
@@ -25,23 +25,20 @@ type JobNotifier interface {
 }
 
 type QuoteService struct {
-	store                QuoteStore
-	validator            *domain.CurrencyValidator
-	notifier             JobNotifier
-	inFlightDedupEnabled bool
+	store     QuoteStore
+	validator *domain.CurrencyValidator
+	notifier  JobNotifier
 }
 
 func NewQuoteService(
 	store QuoteStore,
 	validator *domain.CurrencyValidator,
 	notifier JobNotifier,
-	inFlightDedupEnabled bool,
 ) *QuoteService {
 	return &QuoteService{
-		store:                store,
-		validator:            validator,
-		notifier:             notifier,
-		inFlightDedupEnabled: inFlightDedupEnabled,
+		store:     store,
+		validator: validator,
+		notifier:  notifier,
 	}
 }
 
@@ -56,7 +53,7 @@ func (s *QuoteService) RequestUpdate(ctx context.Context, rawPair, rawIdempotenc
 		return domain.QuoteUpdate{}, err
 	}
 
-	update, created, err := s.store.EnqueueUpdate(ctx, pair, key, s.inFlightDedupEnabled)
+	update, created, err := s.store.EnqueueUpdate(ctx, pair, key)
 	if err != nil {
 		return domain.QuoteUpdate{}, err
 	}

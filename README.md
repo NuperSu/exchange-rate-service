@@ -8,7 +8,7 @@ This Go service fetches bid and ask quotes from [AwesomeAPI](https://docs.awesom
 docker compose up --build
 ```
 
-Compose starts PostgreSQL and the API. On the first run, Goose creates the tables in an empty database. If several instances start together, a PostgreSQL advisory lock lets one run migrations at a time.
+Compose starts PostgreSQL 19 and the API. Enqueueing requires PostgreSQL 19 or later for `ON CONFLICT DO SELECT`. On the first run, Goose creates the tables in an empty database. If several instances start together, a PostgreSQL advisory lock lets one run migrations at a time.
 
 The service works without an API key. AwesomeAPI caches unauthenticated requests. For authenticated requests, set `AWESOMEAPI_KEY` in your local `.env` file before starting Compose, or export it when running the binary directly. The client sends the key in the [`x-api-key` header](https://docs.awesomeapi.com.br/instrucoes-api-key).
 
@@ -74,13 +74,13 @@ Until the first successful refresh, this endpoint returns `404`. Subsequent fail
 
 If a request times out or the connection drops, retry with the same `Idempotency-Key` and pair. You get the original update ID even after the job completes or fails. Reusing the key for a different pair returns `409 Conflict`. The optional key must be valid UTF-8 and fit in 128 bytes after trimming whitespace.
 
-By default, new requests for the same pair share a pending or processing job, even with different keys or no key at all. Once the job finishes, use a new key or omit the header to start another refresh. Setting `INFLIGHT_DEDUP_ENABLED=false` allows concurrent refreshes for a pair. Retries with the same key still return the original ID.
+A partial unique index allows one pending or processing job per pair. A request with a new key or no key shares that job if it exists. Once the job finishes, use a new key or omit the header to start another refresh.
 
 ### At-least-once processing
 
 The `quote_updates` table holds both the queue and the quote history. After committing a new job, the service signals a worker through a Go channel. Workers also poll PostgreSQL to catch missed notifications and pick up jobs after a restart.
 
-With `FOR UPDATE SKIP LOCKED`, workers can claim different jobs without waiting on each other. If a worker crashes after fetching a rate but before saving it, another worker can repeat the fetch once the lease expires. Each claim increments the attempt number. Only the current attempt can complete, reschedule or fail the job.
+Workers select due jobs in `available_at`, `created_at`, then `id` order and use `FOR UPDATE SKIP LOCKED` to claim different jobs without waiting on each other. The `available_at` timestamp schedules both retries and lease expiry. If a worker crashes after fetching a rate but before saving it, another worker can repeat the fetch once the lease expires. Each claim increments the attempt number. Only the current attempt can complete, reschedule or fail the job.
 
 Workers retry temporary failures with exponential backoff. Interrupted attempts count toward `WORKER_MAX_ATTEMPTS`.
 
@@ -88,7 +88,7 @@ Workers retry temporary failures with exponential backoff. Interrupted attempts 
 
 The client checks that both currencies match the request, both prices are positive and the bid does not exceed the ask. It calculates `(bid + ask) × 0.5` with `shopspring/decimal`. Only the midpoint is stored as PostgreSQL `NUMERIC`. The API returns a decimal string that preserves the greater of the two input scales, with one extra decimal place if needed for the exact midpoint.
 
-The worker saves the price and fetch time in one update. A partial index on completed rows helps PostgreSQL find the most recent `updated_at` for a pair. If two timestamps match, the larger update ID wins. The service keeps updates and idempotency keys indefinitely, so the index grows with the history.
+The worker saves the price and fetch time in one update. The database stores the fetch time as `fetched_at`. The API exposes that timestamp as `updated_at`. A partial index on completed rows helps PostgreSQL find the most recent quote for a pair. If two timestamps match, the larger update ID wins. The service keeps updates and idempotency keys indefinitely, so the index grows with the history.
 
 ## Local development
 

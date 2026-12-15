@@ -40,7 +40,7 @@ func TestIntegrationHTTPWorkerRestart(t *testing.T) {
 	}
 	first, stop := start()
 	defer stop()
-	svc := service.NewQuoteService(repo, domain.NewCurrencyValidator([]string{"IDR", "USD"}), first, true)
+	svc := service.NewQuoteService(repo, domain.NewCurrencyValidator([]string{"IDR", "USD"}), first)
 	router := httptransport.NewRouter(httptransport.NewHandler(svc, repo, nil))
 	request := func(method, path, body string, status int) map[string]string {
 		t.Helper()

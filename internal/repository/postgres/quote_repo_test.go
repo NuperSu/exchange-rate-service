@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shopspring/decimal"
 
@@ -67,11 +68,11 @@ func setupTestDatabase(t *testing.T) *pgxpool.Pool {
 }
 
 func TestIntegrationIdempotencyKeyReplayAndConflict(t *testing.T) {
-	repo, _ := setupTestRepo(t)
+	repo, pool := setupTestRepo(t)
 	ctx := context.Background()
 	pair := domain.CurrencyPair{Base: "EUR", Quote: "MXN"}
 
-	first, created, err := repo.EnqueueUpdate(ctx, pair, "idem-key-1", true)
+	first, created, err := repo.EnqueueUpdate(ctx, pair, "idem-key-1")
 	if err != nil {
 		t.Fatalf("first EnqueueUpdate: %v", err)
 	}
@@ -89,7 +90,12 @@ func TestIntegrationIdempotencyKeyReplayAndConflict(t *testing.T) {
 		t.Fatalf("CompleteUpdate: %v", err)
 	}
 
-	replay, created, err := repo.EnqueueUpdate(ctx, pair, "idem-key-1", true)
+	var availableAt *time.Time
+	if err := pool.QueryRow(ctx, `SELECT available_at FROM quote_updates WHERE id=$1`, first.ID).Scan(&availableAt); err != nil || availableAt != nil {
+		t.Fatalf("completed available_at=%v err=%v", availableAt, err)
+	}
+
+	replay, created, err := repo.EnqueueUpdate(ctx, pair, "idem-key-1")
 	if err != nil {
 		t.Fatalf("replay EnqueueUpdate: %v", err)
 	}
@@ -101,21 +107,21 @@ func TestIntegrationIdempotencyKeyReplayAndConflict(t *testing.T) {
 	}
 
 	otherPair := domain.CurrencyPair{Base: "USD", Quote: "MXN"}
-	if _, _, err := repo.EnqueueUpdate(ctx, otherPair, "idem-key-1", true); !errors.Is(err, domain.ErrIdempotencyConflict) {
+	if _, _, err := repo.EnqueueUpdate(ctx, otherPair, "idem-key-1"); !errors.Is(err, domain.ErrIdempotencyConflict) {
 		t.Errorf("expected ErrIdempotencyConflict, got %v", err)
 	}
 }
 
-func TestIntegrationInFlightDedupToggle(t *testing.T) {
+func TestIntegrationSingleActiveJobPerPair(t *testing.T) {
 	repo, _ := setupTestRepo(t)
 	ctx := context.Background()
 	pair := domain.CurrencyPair{Base: "EUR", Quote: "MXN"}
 
-	u1, created1, err := repo.EnqueueUpdate(ctx, pair, "", true)
+	u1, created1, err := repo.EnqueueUpdate(ctx, pair, "")
 	if err != nil || !created1 {
 		t.Fatalf("u1 failed: created=%v err=%v", created1, err)
 	}
-	u2, created2, err := repo.EnqueueUpdate(ctx, pair, "separate-key", true)
+	u2, created2, err := repo.EnqueueUpdate(ctx, pair, "separate-key")
 	if err != nil {
 		t.Fatalf("u2 failed: %v", err)
 	}
@@ -123,12 +129,12 @@ func TestIntegrationInFlightDedupToggle(t *testing.T) {
 		t.Errorf("expected dedup to reuse %v (created=false), got %v (created=%v)", u1.ID, u2.ID, created2)
 	}
 
-	u3, created3, err := repo.EnqueueUpdate(ctx, pair, "", false)
+	u3, created3, err := repo.EnqueueUpdate(ctx, pair, "")
 	if err != nil {
 		t.Fatalf("u3 failed: %v", err)
 	}
-	if !created3 || u3.ID == u1.ID {
-		t.Errorf("expected new job when dedup=false, got id=%v created=%v", u3.ID, created3)
+	if created3 || u3.ID != u1.ID {
+		t.Errorf("expected active job reuse, got id=%v created=%v", u3.ID, created3)
 	}
 }
 
@@ -137,47 +143,25 @@ func TestIntegrationClaimsAndMonotonicLatest(t *testing.T) {
 	ctx := context.Background()
 	pair := domain.CurrencyPair{Base: "USD", Quote: "MXN"}
 
-	j1, _, err := repo.EnqueueUpdate(ctx, pair, "", false)
-	if err != nil {
-		t.Fatalf("enqueue j1: %v", err)
-	}
-	j2, _, err := repo.EnqueueUpdate(ctx, pair, "", false)
-	if err != nil {
-		t.Fatalf("enqueue j2: %v", err)
-	}
-
-	c1, err := repo.ClaimNextPending(ctx, 30*time.Second)
-	if err != nil || c1 == nil {
-		t.Fatalf("claim c1: job=%v err=%v", c1, err)
-	}
-	c2, err := repo.ClaimNextPending(ctx, 30*time.Second)
-	if err != nil || c2 == nil {
-		t.Fatalf("claim c2: job=%v err=%v", c2, err)
-	}
-	if c1.ID == c2.ID {
-		t.Fatalf("expected distinct jobs claimed, both got %v", c1.ID)
-	}
-	c3, err := repo.ClaimNextPending(ctx, 30*time.Second)
-	if err != nil || c3 != nil {
-		t.Fatalf("expected nil on empty queue, got job=%v err=%v", c3, err)
-	}
-
+	j1 := enqueueAndClaim(t, repo, pair)
 	newerTime := time.Now().UTC().Truncate(time.Microsecond)
-	olderTime := newerTime.Add(-5 * time.Second)
-
-	if err := repo.CompleteUpdate(ctx, j2.ID, 1, decimal.RequireFromString("20.50000000"), newerTime); err != nil {
-		t.Fatalf("complete j2: %v", err)
+	if err := repo.CompleteUpdate(ctx, j1.ID, j1.Attempts, decimal.RequireFromString("20.50000000"), newerTime); err != nil {
+		t.Fatal(err)
 	}
-	if err := repo.CompleteUpdate(ctx, j1.ID, 1, decimal.RequireFromString("19.99000000"), olderTime); err != nil {
-		t.Fatalf("complete j1: %v", err)
+	j2 := enqueueAndClaim(t, repo, pair)
+	if err := repo.CompleteUpdate(ctx, j2.ID, j2.Attempts, decimal.RequireFromString("19.99000000"), newerTime.Add(-5*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err := repo.ClaimNextPending(ctx, time.Minute); err != nil || claimed != nil {
+		t.Fatalf("empty queue claim=%+v err=%v", claimed, err)
 	}
 
 	latest, err := repo.GetLatestByPair(ctx, pair)
 	if err != nil {
 		t.Fatalf("GetLatestByPair: %v", err)
 	}
-	if latest.UpdateID != j2.ID || !latest.Price.Equal(decimal.RequireFromString("20.5")) {
-		t.Errorf("latest = %+v, want update_id=%v price=20.5", latest, j2.ID)
+	if latest.UpdateID != j1.ID || !latest.Price.Equal(decimal.RequireFromString("20.5")) {
+		t.Errorf("latest = %+v, want update_id=%v price=20.5", latest, j1.ID)
 	}
 }
 
@@ -211,7 +195,7 @@ func TestIntegrationConcurrentStartupMigrations(t *testing.T) {
 		t.Fatalf("applied initial migration count = %d, want 1", versions)
 	}
 	repo := NewQuoteRepository(pool)
-	if _, _, err := repo.EnqueueUpdate(ctx, domain.CurrencyPair{Base: "EUR", Quote: "USD"}, "startup", true); err != nil {
+	if _, _, err := repo.EnqueueUpdate(ctx, domain.CurrencyPair{Base: "EUR", Quote: "USD"}, "startup"); err != nil {
 		t.Fatalf("enqueue after concurrent startup: %v", err)
 	}
 }
@@ -219,10 +203,9 @@ func TestIntegrationConcurrentStartupMigrations(t *testing.T) {
 func TestIntegrationConcurrentEnqueue(t *testing.T) {
 	for _, tc := range []struct {
 		name, key string
-		dedup     bool
 	}{
-		{"same idempotency key", "race-key", false},
-		{"unkeyed in-flight deduplication", "", true},
+		{"same idempotency key", "race-key"},
+		{"unkeyed in-flight deduplication", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo, pool := setupTestRepo(t)
@@ -240,7 +223,7 @@ func TestIntegrationConcurrentEnqueue(t *testing.T) {
 			for range requests {
 				go func() {
 					<-start
-					u, created, err := repo.EnqueueUpdate(ctx, pair, tc.key, tc.dedup)
+					u, created, err := repo.EnqueueUpdate(ctx, pair, tc.key)
 					results <- result{u.ID, created, err}
 				}()
 			}
@@ -311,7 +294,7 @@ func TestIntegrationFutureRetryIsNotClaimed(t *testing.T) {
 	if err != nil || claimed != nil {
 		t.Fatalf("early claim=%+v err=%v", claimed, err)
 	}
-	if _, err := pool.Exec(ctx, `UPDATE quote_updates SET next_attempt_at=NOW()-INTERVAL '1 second' WHERE id=$1`, job.ID); err != nil {
+	if _, err := pool.Exec(ctx, `UPDATE quote_updates SET available_at=NOW()-INTERVAL '1 second' WHERE id=$1`, job.ID); err != nil {
 		t.Fatal(err)
 	}
 	claimed, err = repo.ClaimNextPending(ctx, time.Minute)
@@ -321,39 +304,28 @@ func TestIntegrationFutureRetryIsNotClaimed(t *testing.T) {
 }
 
 func TestIntegrationEqualFetchedTimeUsesDescendingID(t *testing.T) {
-	for _, order := range []string{"ascending", "descending"} {
-		t.Run(order, func(t *testing.T) {
-			repo, _ := setupTestRepo(t)
-			pair := domain.CurrencyPair{Base: "EUR", Quote: "USD"}
-			jobs := []*domain.ClaimedJob{enqueueAndClaim(t, repo, pair), enqueueAndClaim(t, repo, pair)}
-			if jobs[0].ID.String() > jobs[1].ID.String() {
-				jobs[0], jobs[1] = jobs[1], jobs[0]
-			}
-			winner := jobs[1].ID
-			if order == "descending" {
-				jobs[0], jobs[1] = jobs[1], jobs[0]
-			}
-			fetchedAt := time.Now().UTC().Truncate(time.Microsecond)
-			for _, job := range jobs {
-				price := decimal.NewFromInt(1)
-				if job.ID == winner {
-					price = decimal.NewFromInt(2)
-				}
-				if err := repo.CompleteUpdate(t.Context(), job.ID, job.Attempts, price, fetchedAt); err != nil {
-					t.Fatal(err)
-				}
-			}
-			latest, err := repo.GetLatestByPair(t.Context(), pair)
-			if err != nil || latest.UpdateID != winner || !latest.Price.Equal(decimal.NewFromInt(2)) {
-				t.Fatalf("latest=%+v err=%v, want id=%s price=2", latest, err, winner)
-			}
-		})
+	repo, _ := setupTestRepo(t)
+	pair := domain.CurrencyPair{Base: "EUR", Quote: "USD"}
+	fetchedAt := time.Now().UTC().Truncate(time.Microsecond)
+	var winner uuid.UUID
+	for range 4 {
+		job := enqueueAndClaim(t, repo, pair)
+		if job.ID.String() > winner.String() {
+			winner = job.ID
+		}
+		if err := repo.CompleteUpdate(t.Context(), job.ID, job.Attempts, decimal.NewFromInt(1), fetchedAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	latest, err := repo.GetLatestByPair(t.Context(), pair)
+	if err != nil || latest.UpdateID != winner {
+		t.Fatalf("latest=%+v err=%v, want id=%s", latest, err, winner)
 	}
 }
 
 func enqueueAndClaim(t *testing.T, repo *QuoteRepository, pair domain.CurrencyPair) *domain.ClaimedJob {
 	t.Helper()
-	update, _, err := repo.EnqueueUpdate(t.Context(), pair, "", false)
+	update, _, err := repo.EnqueueUpdate(t.Context(), pair, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,4 +334,97 @@ func enqueueAndClaim(t *testing.T, repo *QuoteRepository, pair domain.CurrencyPa
 		t.Fatalf("claim=%+v err=%v, want id=%s", job, err, update.ID)
 	}
 	return job
+}
+
+func TestIntegrationActivePairUniqueConstraint(t *testing.T) {
+	repo, pool := setupTestRepo(t)
+	ctx := t.Context()
+	pair := domain.CurrencyPair{Base: "EUR", Quote: "USD"}
+	job, _, err := repo.EnqueueUpdate(ctx, pair, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []string{"pending", "processing"} {
+		_, err := pool.Exec(ctx, `INSERT INTO quote_updates (id, currency_pair, status, available_at, attempts) VALUES ($1, $2, $3, NOW(), 1)`, uuid.New(), pair.String(), status)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
+			t.Fatalf("duplicate %s insert: %v, want unique violation", status, err)
+		}
+	}
+	claim, err := repo.ClaimNextPending(ctx, time.Minute)
+	if err != nil || claim == nil || claim.ID != job.ID {
+		t.Fatalf("claim=%+v err=%v", claim, err)
+	}
+	if err := repo.FailUpdate(ctx, claim.ID, claim.Attempts, "failed"); err != nil {
+		t.Fatal(err)
+	}
+	var availableAt *time.Time
+	if err := pool.QueryRow(ctx, `SELECT available_at FROM quote_updates WHERE id=$1`, job.ID).Scan(&availableAt); err != nil || availableAt != nil {
+		t.Fatalf("terminal available_at=%v err=%v", availableAt, err)
+	}
+	if next, created, err := repo.EnqueueUpdate(ctx, pair, ""); err != nil || !created || next.ID == job.ID {
+		t.Fatalf("enqueue after failure=%+v created=%v err=%v", next, created, err)
+	}
+}
+
+func TestIntegrationClaimOrdersEligibilityCreationAndID(t *testing.T) {
+	repo, pool := setupTestRepo(t)
+	ctx := t.Context()
+	baseTime := time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
+	ids := []uuid.UUID{
+		uuid.MustParse("00000000-0000-0000-0000-000000000001"),
+		uuid.MustParse("00000000-0000-0000-0000-000000000004"),
+		uuid.MustParse("00000000-0000-0000-0000-000000000003"),
+		uuid.MustParse("00000000-0000-0000-0000-000000000002"),
+		uuid.MustParse("00000000-0000-0000-0000-000000000005"),
+	}
+	for i, pair := range []string{"EUR/USD", "GBP/USD", "JPY/USD", "CAD/USD", "CHF/USD"} {
+		availableAt, createdAt := baseTime, baseTime
+		if i == 0 {
+			availableAt = baseTime.Add(time.Minute)
+		}
+		if i == 4 {
+			availableAt = baseTime.Add(-time.Minute)
+		}
+		if i == 1 {
+			createdAt = baseTime.Add(time.Minute)
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO quote_updates (id, currency_pair, status, available_at, created_at) VALUES ($1, $2, 'pending', $3, $4)`, ids[i], pair, availableAt, createdAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, index := range []int{4, 3, 2, 1, 0} {
+		job, err := repo.ClaimNextPending(ctx, time.Minute)
+		if err != nil || job == nil || job.ID != ids[index] {
+			t.Fatalf("claim=%+v err=%v, want %s", job, err, ids[index])
+		}
+	}
+}
+
+func TestIntegrationQuoteConstraints(t *testing.T) {
+	repo, pool := setupTestRepo(t)
+	ctx := t.Context()
+	job, _, err := repo.EnqueueUpdate(ctx, domain.CurrencyPair{Base: "EUR", Quote: "USD"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ constraint, assignment string }{
+		{"valid_currency_pair", "currency_pair = 'EUR/EUR'"},
+		{"valid_currency_pair", "currency_pair = 'eur/usd'"},
+		{"valid_attempts", "attempts = -1"},
+		{"valid_availability", "available_at = NULL"},
+		{"valid_result", "price = 1"},
+		{"valid_result", "fetched_at = NOW()"},
+		{"valid_error", "status = 'failed', attempts = 1, available_at = NULL"},
+		{"valid_price", "status = 'completed', attempts = 1, available_at = NULL, fetched_at = NOW(), price = 'NaN'"},
+	} {
+		_, err := pool.Exec(ctx, "UPDATE quote_updates SET "+tc.assignment+" WHERE id = $1", job.ID)
+		if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.ConstraintName != tc.constraint {
+			t.Fatalf("%s: expected %s, got %v", tc.assignment, tc.constraint, err)
+		}
+	}
+	_, err = pool.Exec(ctx, "INSERT INTO idempotency_keys (key, update_id) VALUES (repeat('é', 65), $1)", job.ID)
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.ConstraintName != "valid_key_length" {
+		t.Fatalf("expected byte limit for multibyte key, got %v", err)
+	}
 }

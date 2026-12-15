@@ -62,7 +62,7 @@ func run() error {
 		RetryBaseDelay: cfg.WorkerRetryBaseDelay,
 	})
 
-	quoteSvc := service.NewQuoteService(repo, validator, workerPool, cfg.InFlightDedupEnabled)
+	quoteSvc := service.NewQuoteService(repo, validator, workerPool)
 	handler := httptransport.NewHandler(quoteSvc, repo, logger)
 	router := httptransport.NewRouter(handler)
 
@@ -73,7 +73,6 @@ func run() error {
 	logger.Info("HTTP server listening",
 		slog.String("addr", listener.Addr().String()),
 		slog.Any("supported_currencies", validator.Supported()),
-		slog.Bool("inflight_dedup_enabled", cfg.InFlightDedupEnabled),
 	)
 
 	// Workers stop fetching on the shutdown signal while active HTTP requests finish.

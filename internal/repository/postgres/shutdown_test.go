@@ -35,7 +35,7 @@ func TestIntegrationBlockedEnqueue(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = lock.Rollback(context.Background()) }()
-			if _, err := lock.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext('EUR/MXN'))"); err != nil {
+			if _, err := lock.Exec(ctx, "LOCK TABLE quote_updates IN SHARE MODE"); err != nil {
 				t.Fatal(err)
 			}
 
@@ -43,7 +43,7 @@ func TestIntegrationBlockedEnqueue(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			svc := service.NewQuoteService(repo, domain.NewCurrencyValidator([]string{"EUR", "MXN"}), nil, true)
+			svc := service.NewQuoteService(repo, domain.NewCurrencyValidator([]string{"EUR", "MXN"}), nil)
 			router := httptransport.NewRouter(httptransport.NewHandler(svc, repo, nil))
 			cfg := config.Config{HTTPRequestTimeout: tc.requestTimeout, ShutdownTimeout: 100 * time.Millisecond}
 			serverCtx, stop := context.WithCancel(ctx)

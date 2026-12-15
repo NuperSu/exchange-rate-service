@@ -14,13 +14,13 @@ import (
 )
 
 type fakeQuoteStore struct {
-	enqueueFn   func(ctx context.Context, pair domain.CurrencyPair, key string, dedup bool) (domain.QuoteUpdate, bool, error)
+	enqueueFn   func(ctx context.Context, pair domain.CurrencyPair, key string) (domain.QuoteUpdate, bool, error)
 	getByIDFn   func(ctx context.Context, id uuid.UUID) (domain.QuoteUpdate, error)
 	getLatestFn func(ctx context.Context, pair domain.CurrencyPair) (domain.LatestQuote, error)
 }
 
-func (f *fakeQuoteStore) EnqueueUpdate(ctx context.Context, pair domain.CurrencyPair, key string, dedup bool) (domain.QuoteUpdate, bool, error) {
-	return f.enqueueFn(ctx, pair, key, dedup)
+func (f *fakeQuoteStore) EnqueueUpdate(ctx context.Context, pair domain.CurrencyPair, key string) (domain.QuoteUpdate, bool, error) {
+	return f.enqueueFn(ctx, pair, key)
 }
 
 func (f *fakeQuoteStore) GetUpdateByID(ctx context.Context, id uuid.UUID) (domain.QuoteUpdate, error) {
@@ -43,13 +43,11 @@ func TestRequestUpdateSuccessAndNotify(t *testing.T) {
 	wantID := uuid.New()
 	var gotPair domain.CurrencyPair
 	var gotKey string
-	var gotDedup bool
 
 	store := &fakeQuoteStore{
-		enqueueFn: func(_ context.Context, pair domain.CurrencyPair, key string, dedup bool) (domain.QuoteUpdate, bool, error) {
+		enqueueFn: func(_ context.Context, pair domain.CurrencyPair, key string) (domain.QuoteUpdate, bool, error) {
 			gotPair = pair
 			gotKey = key
-			gotDedup = dedup
 			return domain.QuoteUpdate{
 				ID:           wantID,
 				CurrencyPair: pair,
@@ -58,7 +56,7 @@ func TestRequestUpdateSuccessAndNotify(t *testing.T) {
 		},
 	}
 	notifier := &fakeNotifier{}
-	svc := NewQuoteService(store, domain.NewCurrencyValidator([]string{"USD", "EUR", "MXN"}), notifier, true)
+	svc := NewQuoteService(store, domain.NewCurrencyValidator([]string{"USD", "EUR", "MXN"}), notifier)
 
 	got, err := svc.RequestUpdate(context.Background(), "eur/mxn", "  idem-123  ")
 	if err != nil {
@@ -73,9 +71,6 @@ func TestRequestUpdateSuccessAndNotify(t *testing.T) {
 	if gotKey != "idem-123" {
 		t.Errorf("key = %q, want idem-123", gotKey)
 	}
-	if !gotDedup {
-		t.Errorf("dedup = false, want true")
-	}
 	if notifier.count != 1 {
 		t.Errorf("notifier.count = %d, want 1", notifier.count)
 	}
@@ -83,7 +78,7 @@ func TestRequestUpdateSuccessAndNotify(t *testing.T) {
 
 func TestRequestUpdateDoesNotNotifyOnReplayOrDedup(t *testing.T) {
 	store := &fakeQuoteStore{
-		enqueueFn: func(_ context.Context, pair domain.CurrencyPair, _ string, _ bool) (domain.QuoteUpdate, bool, error) {
+		enqueueFn: func(_ context.Context, pair domain.CurrencyPair, _ string) (domain.QuoteUpdate, bool, error) {
 			return domain.QuoteUpdate{
 				ID:           uuid.New(),
 				CurrencyPair: pair,
@@ -92,7 +87,7 @@ func TestRequestUpdateDoesNotNotifyOnReplayOrDedup(t *testing.T) {
 		},
 	}
 	notifier := &fakeNotifier{}
-	svc := NewQuoteService(store, domain.NewCurrencyValidator([]string{"USD", "EUR", "MXN"}), notifier, true)
+	svc := NewQuoteService(store, domain.NewCurrencyValidator([]string{"USD", "EUR", "MXN"}), notifier)
 
 	if _, err := svc.RequestUpdate(context.Background(), "EUR/MXN", "idem-1"); err != nil {
 		t.Fatalf("RequestUpdate() unexpected error: %v", err)
@@ -103,7 +98,7 @@ func TestRequestUpdateDoesNotNotifyOnReplayOrDedup(t *testing.T) {
 }
 
 func TestRequestUpdateValidationErrors(t *testing.T) {
-	svc := NewQuoteService(&fakeQuoteStore{}, domain.NewCurrencyValidator([]string{"USD", "EUR", "MXN"}), nil, true)
+	svc := NewQuoteService(&fakeQuoteStore{}, domain.NewCurrencyValidator([]string{"USD", "EUR", "MXN"}), nil)
 
 	if _, err := svc.RequestUpdate(context.Background(), "GBP/MXN", ""); !errors.Is(err, domain.ErrUnsupportedCurrency) {
 		t.Errorf("expected ErrUnsupportedCurrency, got %v", err)
@@ -138,7 +133,7 @@ func TestGetLatestQuoteNormalizesPair(t *testing.T) {
 			}, nil
 		},
 	}
-	svc := NewQuoteService(store, domain.NewCurrencyValidator([]string{"USD", "EUR", "MXN"}), nil, true)
+	svc := NewQuoteService(store, domain.NewCurrencyValidator([]string{"USD", "EUR", "MXN"}), nil)
 
 	got, err := svc.GetLatestQuote(context.Background(), " usd/mxn ")
 	if err != nil {

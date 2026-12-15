@@ -14,7 +14,7 @@ func TestIntegrationStaleLeaseCannotWrite(t *testing.T) {
 	repo, pool := setupTestRepo(t)
 	ctx := context.Background()
 	pair := domain.CurrencyPair{Base: "EUR", Quote: "USD"}
-	job, _, err := repo.EnqueueUpdate(ctx, pair, "", false)
+	job, _, err := repo.EnqueueUpdate(ctx, pair, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,7 +22,7 @@ func TestIntegrationStaleLeaseCannotWrite(t *testing.T) {
 	if err != nil || first == nil {
 		t.Fatalf("claim: %v %v", first, err)
 	}
-	if _, err = pool.Exec(ctx, `UPDATE quote_updates SET locked_until=NOW()-INTERVAL '1 second' WHERE id=$1`, job.ID); err != nil {
+	if _, err = pool.Exec(ctx, `UPDATE quote_updates SET available_at=NOW()-INTERVAL '1 second' WHERE id=$1`, job.ID); err != nil {
 		t.Fatal(err)
 	}
 	second, err := repo.ClaimNextPending(ctx, time.Minute)
@@ -76,7 +76,7 @@ func TestIntegrationLeaseStartsAfterLockWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	pair := domain.CurrencyPair{Base: "EUR", Quote: "USD"}
-	job, _, err := repo.EnqueueUpdate(ctx, pair, "", false)
+	job, _, err := repo.EnqueueUpdate(ctx, pair, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestIntegrationLeaseStartsAfterLockWait(t *testing.T) {
 		t.Fatal(err)
 	}
 	var until time.Time
-	if err := pool.QueryRow(ctx, "SELECT locked_until FROM quote_updates WHERE id = $1", job.ID).Scan(&until); err != nil {
+	if err := pool.QueryRow(ctx, "SELECT available_at FROM quote_updates WHERE id = $1", job.ID).Scan(&until); err != nil {
 		t.Fatal(err)
 	}
 	if until.Before(beforeRelease.Add(lease)) {
@@ -114,11 +114,11 @@ func TestIntegrationClaimSkipsLockedRow(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	pair := domain.CurrencyPair{Base: "EUR", Quote: "USD"}
-	first, _, err := repo.EnqueueUpdate(ctx, pair, "", false)
+	first, _, err := repo.EnqueueUpdate(ctx, pair, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, _, err := repo.EnqueueUpdate(ctx, pair, "", false)
+	second, _, err := repo.EnqueueUpdate(ctx, domain.CurrencyPair{Base: "GBP", Quote: "USD"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

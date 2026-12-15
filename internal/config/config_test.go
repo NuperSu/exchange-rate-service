@@ -20,7 +20,6 @@ var allConfigEnvKeys = []string{
 	"DB_MAX_CONNS",
 	"DB_MIN_CONNS",
 	"SUPPORTED_CURRENCIES",
-	"INFLIGHT_DEDUP_ENABLED",
 	"WORKER_COUNT",
 	"WORKER_POLL_INTERVAL",
 	"WORKER_LEASE_DURATION",
@@ -57,9 +56,6 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.WorkerCount != 1 {
 		t.Errorf("WorkerCount = %d, want 1", cfg.WorkerCount)
 	}
-	if !cfg.InFlightDedupEnabled {
-		t.Errorf("InFlightDedupEnabled = false, want true")
-	}
 	if cfg.AwesomeAPIBaseURL != "https://economia.awesomeapi.com.br" {
 		t.Errorf("AwesomeAPIBaseURL = %q, want https://economia.awesomeapi.com.br", cfg.AwesomeAPIBaseURL)
 	}
@@ -78,7 +74,6 @@ func TestLoadCustomEnv(t *testing.T) {
 	clearConfigEnv(t)
 	t.Setenv("HTTP_ADDR", ":9090")
 	t.Setenv("WORKER_COUNT", "4")
-	t.Setenv("INFLIGHT_DEDUP_ENABLED", "false")
 	t.Setenv("SUPPORTED_CURRENCIES", "usd, eur, mxn, gbp, USD")
 	t.Setenv("WORKER_POLL_INTERVAL", "500ms")
 	t.Setenv("LOG_LEVEL", "warning")
@@ -96,9 +91,6 @@ func TestLoadCustomEnv(t *testing.T) {
 	}
 	if cfg.WorkerCount != 4 {
 		t.Errorf("WorkerCount = %d, want 4", cfg.WorkerCount)
-	}
-	if cfg.InFlightDedupEnabled {
-		t.Errorf("InFlightDedupEnabled = true, want false")
 	}
 	if cfg.WorkerPollInterval != 500*time.Millisecond {
 		t.Errorf("WorkerPollInterval = %v, want 500ms", cfg.WorkerPollInterval)

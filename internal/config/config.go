@@ -27,8 +27,7 @@ type Config struct {
 	DBMaxConns  int32  `env:"DB_MAX_CONNS" envDefault:"10"`
 	DBMinConns  int32  `env:"DB_MIN_CONNS" envDefault:"2"`
 
-	SupportedCurrencies  []string `env:"SUPPORTED_CURRENCIES" envSeparator:"," envDefault:"USD,EUR,MXN"`
-	InFlightDedupEnabled bool     `env:"INFLIGHT_DEDUP_ENABLED" envDefault:"true"`
+	SupportedCurrencies []string `env:"SUPPORTED_CURRENCIES" envSeparator:"," envDefault:"USD,EUR,MXN"`
 
 	WorkerCount          int           `env:"WORKER_COUNT" envDefault:"1"`
 	WorkerPollInterval   time.Duration `env:"WORKER_POLL_INTERVAL" envDefault:"2s"`

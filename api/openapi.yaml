@@ -27,9 +27,8 @@ paths:
         The field name is case-sensitive and must appear exactly once.
         The service returns an ID without waiting for AwesomeAPI.
 
-        By default, requests for the same pair share a pending or processing update,
-        even without a key. If the server allows concurrent updates for a pair, retries
-        with the same key still return the original ID.
+        Requests with a new key or no key share any pending or processing update
+        for the pair. Reusing a key returns the original update for that pair.
       parameters:
         - name: Idempotency-Key
           in: header
