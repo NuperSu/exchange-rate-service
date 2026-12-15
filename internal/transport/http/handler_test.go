@@ -240,7 +240,7 @@ func TestGetQuoteByID(t *testing.T) {
 					CurrencyPair: domain.CurrencyPair{Base: "EUR", Quote: "MXN"},
 					Status:       domain.StatusCompleted,
 					Price:        &price,
-					UpdatedAt:    &now,
+					FetchedAt:    &now,
 					CreatedAt:    now.Add(-time.Second),
 				}, nil
 			}
@@ -264,8 +264,8 @@ func TestGetQuoteByID(t *testing.T) {
 		if resp.Price == nil || *resp.Price != "21.452300" {
 			t.Errorf("price = %v, want 21.452300", resp.Price)
 		}
-		if resp.UpdatedAt == nil || *resp.UpdatedAt != "2026-12-12T00:00:01.123456789Z" {
-			t.Errorf("updated_at = %v, want RFC3339Nano timestamp", resp.UpdatedAt)
+		if resp.FetchedAt == nil || *resp.FetchedAt != "2026-12-12T00:00:01.123456789Z" {
+			t.Errorf("updated_at = %v, want RFC3339Nano timestamp", resp.FetchedAt)
 		}
 	})
 
@@ -359,7 +359,7 @@ func TestGetLatestQuote(t *testing.T) {
 					UpdateID:     updateID,
 					CurrencyPair: domain.CurrencyPair{Base: "EUR", Quote: "MXN"},
 					Price:        decimal.RequireFromString("0.0000544170"),
-					UpdatedAt:    now,
+					FetchedAt:    now,
 				}, nil
 			}
 			return domain.LatestQuote{}, domain.ErrNotFound
@@ -379,7 +379,7 @@ func TestGetLatestQuote(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("decode response: %v", err)
 		}
-		if resp.Price != "0.0000544170" || resp.ID != updateID.String() || resp.UpdatedAt != "2026-12-12T00:00:01.123456789Z" {
+		if resp.Price != "0.0000544170" || resp.ID != updateID.String() || resp.FetchedAt != "2026-12-12T00:00:01.123456789Z" {
 			t.Errorf("unexpected response: %+v", resp)
 		}
 	})

@@ -129,7 +129,7 @@ func TestGetLatestQuoteNormalizesPair(t *testing.T) {
 				UpdateID:     uuid.New(),
 				CurrencyPair: pair,
 				Price:        wantPrice,
-				UpdatedAt:    now,
+				FetchedAt:    now,
 			}, nil
 		},
 	}

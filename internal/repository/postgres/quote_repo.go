@@ -98,7 +98,7 @@ func (r *QuoteRepository) GetLatestByPair(ctx context.Context, pair domain.Curre
 		LIMIT 1
 	`
 	latest := domain.LatestQuote{CurrencyPair: pair}
-	err := r.pool.QueryRow(ctx, query, pair.String()).Scan(&latest.UpdateID, &latest.Price, &latest.UpdatedAt)
+	err := r.pool.QueryRow(ctx, query, pair.String()).Scan(&latest.UpdateID, &latest.Price, &latest.FetchedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.LatestQuote{}, domain.ErrNotFound
 	}
@@ -253,7 +253,7 @@ func insertIdempotencyKey(ctx context.Context, tx pgx.Tx, key string, updateID u
 func scanQuoteUpdate(row pgx.Row) (domain.QuoteUpdate, error) {
 	var u domain.QuoteUpdate
 	var pair string
-	err := row.Scan(&u.ID, &pair, &u.Status, &u.Price, &u.UpdatedAt, &u.CreatedAt)
+	err := row.Scan(&u.ID, &pair, &u.Status, &u.Price, &u.FetchedAt, &u.CreatedAt)
 	if err != nil {
 		return domain.QuoteUpdate{}, err
 	}

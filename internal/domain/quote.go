@@ -22,7 +22,7 @@ type QuoteUpdate struct {
 	CurrencyPair CurrencyPair
 	Status       UpdateStatus
 	Price        *decimal.Decimal
-	UpdatedAt    *time.Time
+	FetchedAt    *time.Time
 	CreatedAt    time.Time
 }
 
@@ -37,7 +37,7 @@ type LatestQuote struct {
 	UpdateID     uuid.UUID
 	CurrencyPair CurrencyPair
 	Price        decimal.Decimal
-	UpdatedAt    time.Time
+	FetchedAt    time.Time
 }
 
 // FormatPrice preserves the decimal scale of the price, including trailing zeros.

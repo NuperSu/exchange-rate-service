@@ -274,11 +274,11 @@ func TestIntegrationFailedRefreshPreservesLatest(t *testing.T) {
 		t.Fatal(err)
 	}
 	failed, err := repo.GetUpdateByID(ctx, refresh.ID)
-	if err != nil || failed.Status != domain.StatusFailed || failed.Price != nil || failed.UpdatedAt != nil {
+	if err != nil || failed.Status != domain.StatusFailed || failed.Price != nil || failed.FetchedAt != nil {
 		t.Fatalf("failed=%+v err=%v", failed, err)
 	}
 	latest, err := repo.GetLatestByPair(ctx, pair)
-	if err != nil || latest.UpdateID != first.ID || !latest.Price.Equal(price) || !latest.UpdatedAt.Equal(fetchedAt) {
+	if err != nil || latest.UpdateID != first.ID || !latest.Price.Equal(price) || !latest.FetchedAt.Equal(fetchedAt) {
 		t.Fatalf("latest=%+v err=%v", latest, err)
 	}
 }

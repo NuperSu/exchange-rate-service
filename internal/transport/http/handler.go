@@ -61,7 +61,7 @@ type quoteUpdateResponse struct {
 	CurrencyPair string  `json:"currency_pair"`
 	Status       string  `json:"status"`
 	Price        *string `json:"price,omitempty"`
-	UpdatedAt    *string `json:"updated_at,omitempty"`
+	FetchedAt    *string `json:"updated_at,omitempty"`
 	Error        *string `json:"error,omitempty"`
 	CreatedAt    string  `json:"created_at"`
 }
@@ -70,7 +70,7 @@ type latestQuoteResponse struct {
 	ID           string `json:"id"`
 	CurrencyPair string `json:"currency_pair"`
 	Price        string `json:"price"`
-	UpdatedAt    string `json:"updated_at"`
+	FetchedAt    string `json:"updated_at"`
 }
 
 type errorEnvelope struct {
@@ -138,7 +138,7 @@ func (h *Handler) GetLatestQuote(w http.ResponseWriter, r *http.Request) {
 		ID:           latest.UpdateID.String(),
 		CurrencyPair: latest.CurrencyPair.String(),
 		Price:        domain.FormatPrice(latest.Price),
-		UpdatedAt:    latest.UpdatedAt.UTC().Format(time.RFC3339Nano),
+		FetchedAt:    latest.FetchedAt.UTC().Format(time.RFC3339Nano),
 	})
 }
 
@@ -262,9 +262,9 @@ func toQuoteUpdateResponse(u domain.QuoteUpdate) quoteUpdateResponse {
 		p := domain.FormatPrice(*u.Price)
 		resp.Price = &p
 	}
-	if u.UpdatedAt != nil {
-		ts := u.UpdatedAt.UTC().Format(time.RFC3339Nano)
-		resp.UpdatedAt = &ts
+	if u.FetchedAt != nil {
+		ts := u.FetchedAt.UTC().Format(time.RFC3339Nano)
+		resp.FetchedAt = &ts
 	}
 	if u.Status == domain.StatusFailed {
 		message := "quote update failed"

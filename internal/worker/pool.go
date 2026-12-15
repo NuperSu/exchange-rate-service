@@ -19,8 +19,8 @@ const PersistShutdownTimeout = 5 * time.Second
 
 type JobStore interface {
 	ClaimNextPending(ctx context.Context, leaseDuration time.Duration) (*domain.ClaimedJob, error)
-	CompleteUpdate(ctx context.Context, id uuid.UUID, attempt int, price decimal.Decimal, updatedAt time.Time) error
-	ScheduleRetry(ctx context.Context, id uuid.UUID, attempt int, nextAttemptAt time.Time, errMsg string) error
+	CompleteUpdate(ctx context.Context, id uuid.UUID, attempt int, price decimal.Decimal, fetchedAt time.Time) error
+	ScheduleRetry(ctx context.Context, id uuid.UUID, attempt int, availableAt time.Time, errMsg string) error
 	FailUpdate(ctx context.Context, id uuid.UUID, attempt int, errMsg string) error
 }
 
