@@ -4,27 +4,32 @@ import (
 	"testing"
 
 	"github.com/shopspring/decimal"
+	"github.com/stretchr/testify/require"
 )
 
-func TestFormatPrice(t *testing.T) {
-	tests := []struct {
-		input string
-		want  string
-	}{
-		{input: "21.4500", want: "21.4500"},
-		{input: "0.00005441700", want: "0.00005441700"},
-		{input: "100", want: "100"},
-		{input: "1e3", want: "1000"},
-		{input: "0.0000", want: "0.0000"},
-		{input: "1e-8", want: "0.00000001"},
+func TestParseSupportedPair(t *testing.T) {
+	supported := []string{"USD", "EUR", "MXN"}
+	for input, want := range map[string]CurrencyPair{"EUR/MXN": {"EUR", "MXN"}, " usd / mxn ": {"USD", "MXN"}} {
+		got, err := ParseSupportedPair(input, supported)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
 	}
+	for want, inputs := range map[error][]string{
+		ErrInvalidCurrencyPair: {"eur/EUR", "", "EURMXN", "EUR/", "/MXN", "EUR/MXN/USD", "EUR/EUR", "UſD/EUR", "EU1/MXN"},
+		ErrUnsupportedCurrency: {"GBP/MXN", "EUR/JPY"},
+	} {
+		for _, input := range inputs {
+			_, err := ParseSupportedPair(input, supported)
+			require.ErrorIs(t, err, want, input)
+		}
+	}
+}
 
-	for _, tc := range tests {
-		t.Run(tc.input, func(t *testing.T) {
-			price := decimal.RequireFromString(tc.input)
-			if got := FormatPrice(price); got != tc.want {
-				t.Errorf("FormatPrice(%q) = %q, want %q", tc.input, got, tc.want)
-			}
-		})
+func TestFormatPrice(t *testing.T) {
+	for input, want := range map[string]string{
+		"21.4500": "21.4500", "0.00005441700": "0.00005441700", "100": "100",
+		"1e3": "1000", "0.0000": "0.0000", "1e-8": "0.00000001",
+	} {
+		require.Equal(t, want, FormatPrice(decimal.RequireFromString(input)), input)
 	}
 }
