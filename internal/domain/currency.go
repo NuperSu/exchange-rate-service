@@ -21,6 +21,7 @@ var currencyCode = regexp.MustCompile(`^[A-Za-z]{3}$`)
 
 func normalizeCurrencyCode(raw string) (string, bool) {
 	code := strings.TrimSpace(raw)
+	// Check ASCII first because uppercasing can turn Unicode letters such as ſ into S.
 	if !currencyCode.MatchString(code) {
 		return "", false
 	}

@@ -63,7 +63,7 @@ func (p *Pool) Notify() {
 	}
 }
 
-// Start launches the workers. After canceling ctx, call Wait before closing the database pool.
+// Start returns immediately. Cancel ctx and call Wait before closing the pool.
 func (p *Pool) Start(ctx context.Context) {
 	p.logger.Info("starting background worker pool",
 		slog.Int("worker_count", p.cfg.Count),

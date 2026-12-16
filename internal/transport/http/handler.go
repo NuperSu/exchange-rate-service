@@ -95,6 +95,7 @@ func (h *handler) createQuoteUpdate(w http.ResponseWriter, r *http.Request) {
 func (h *handler) getQuoteByID(w http.ResponseWriter, r *http.Request) {
 	rawID := chi.URLParam(r, "id")
 	var id uuid.UUID
+	// The UUID parser also accepts forms without hyphens or with surrounding braces.
 	if len(rawID) != 36 || id.UnmarshalText([]byte(rawID)) != nil {
 		h.writeError(w, http.StatusBadRequest, "INVALID_UPDATE_ID", "id must be a valid UUID")
 		return

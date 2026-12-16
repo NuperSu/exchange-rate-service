@@ -40,6 +40,8 @@ func (r *QuoteRepository) EnqueueUpdate(
 		return existing, false, err
 	}
 
+	// Commit the job and key together so we can discard a new job
+	// if another request wins the race for the same key.
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return domain.QuoteUpdate{}, false, fmt.Errorf("begin tx: %w", err)
@@ -105,8 +107,11 @@ func (r *QuoteRepository) GetLatestByPair(ctx context.Context, pair domain.Curre
 	return latest, nil
 }
 
-// ClaimNext skips locked rows and returns nil if no due job or expired lease is available.
+// ClaimNext skips locked rows and returns nil when no job can be claimed.
+// available_at is the next run time for pending jobs, the lease expiry for
+// processing jobs, and NULL for completed or failed jobs.
 func (r *QuoteRepository) ClaimNext(ctx context.Context, leaseDuration time.Duration) (*domain.ClaimedJob, error) {
+	// Use clock_timestamp() for lease assignment so lock waits don't consume the lease.
 	const query = `
 		WITH next_job AS (
 			SELECT id
@@ -176,6 +181,7 @@ func (r *QuoteRepository) FailUpdate(ctx context.Context, id uuid.UUID, attempt 
 	return r.execLeaseGuarded(ctx, "fail update", query, id, errMsg, attempt)
 }
 
+// Each claim increments attempts, so writes from earlier attempts match no rows.
 func (r *QuoteRepository) execLeaseGuarded(ctx context.Context, op, query string, args ...any) error {
 	tag, err := r.pool.Exec(ctx, query, args...)
 	if err != nil {
@@ -224,6 +230,7 @@ func enqueueOrReuse(ctx context.Context, db queryRower, pair string) (domain.Quo
 	if err != nil {
 		return domain.QuoteUpdate{}, false, fmt.Errorf("enqueue quote update: %w", err)
 	}
+	// DO SELECT returns the existing job on conflict. Only a new job has our generated ID.
 	return update, update.ID == id, nil
 }
 

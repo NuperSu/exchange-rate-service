@@ -121,7 +121,7 @@ func (q awesomeQuote) midpoint() (decimal.Decimal, error) {
 
 func parsePrice(raw string) (decimal.Decimal, bool) {
 	price, err := decimal.NewFromString(raw)
-	// Bound both exponents before comparing or adding the two prices.
+	// Extreme exponents can cause large allocations when comparing or adding decimals.
 	return price, err == nil && price.IsPositive() && price.Exponent() >= -maxNumericScale &&
 		int64(price.NumDigits())+int64(price.Exponent()) <= maxNumericIntegerDigits
 }
