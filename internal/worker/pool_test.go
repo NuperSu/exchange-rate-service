@@ -71,7 +71,7 @@ func (m *memJobStore) ClaimNext(_ context.Context, _ time.Duration) (*domain.Cla
 	return &job, nil
 }
 
-func (m *memJobStore) CompleteUpdate(_ context.Context, id uuid.UUID, _ int, price decimal.Decimal, _ time.Time) error {
+func (m *memJobStore) CompleteUpdate(_ context.Context, id uuid.UUID, _ int, price decimal.Decimal) error {
 	m.mu.Lock()
 	m.completed[id] = price
 	m.mu.Unlock()
@@ -303,7 +303,7 @@ type failingCompletionStore struct {
 	retryDeadline      time.Time
 }
 
-func (s *failingCompletionStore) CompleteUpdate(ctx context.Context, _ uuid.UUID, _ int, _ decimal.Decimal, _ time.Time) error {
+func (s *failingCompletionStore) CompleteUpdate(ctx context.Context, _ uuid.UUID, _ int, _ decimal.Decimal) error {
 	if deadline, ok := ctx.Deadline(); ok {
 		s.completionDeadline = deadline
 	}

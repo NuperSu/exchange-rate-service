@@ -217,7 +217,7 @@ paths:
             $ref: '#/components/schemas/CurrencyPairInput'
       responses:
         '200':
-          description: Last successful rate and its fetch time.
+          description: Last successful rate and its completion time.
           headers:
             X-Request-ID:
               $ref: '#/components/headers/RequestID'
@@ -371,7 +371,7 @@ components:
     FetchedAt:
       type: string
       format: date-time
-      description: UTC time when the worker fetched the rate, including fractional seconds when available.
+      description: UTC time when PostgreSQL recorded the successful update, including fractional seconds when available.
       example: '2026-12-12T00:00:01.123456Z'
 
     CreateQuoteUpdateRequest:

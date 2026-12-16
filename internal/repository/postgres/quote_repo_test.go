@@ -27,12 +27,11 @@ func TestIntegrationIdempotencyKeyReplayAndConflict(t *testing.T) {
 	}
 
 	price := decimal.RequireFromString("21.45230000")
-	now := time.Now().UTC().Truncate(time.Microsecond)
 	claim, err := repo.ClaimNext(ctx, time.Minute)
 	if err != nil || claim == nil || claim.ID != first.ID {
 		t.Fatalf("claim = %v, err = %v", claim, err)
 	}
-	if err := repo.CompleteUpdate(ctx, first.ID, claim.Attempts, price, now); err != nil {
+	if err := repo.CompleteUpdate(ctx, first.ID, claim.Attempts, price); err != nil {
 		t.Fatalf("CompleteUpdate: %v", err)
 	}
 
@@ -85,17 +84,20 @@ func TestIntegrationSingleActiveJobPerPair(t *testing.T) {
 }
 
 func TestIntegrationClaimsAndMonotonicLatest(t *testing.T) {
-	repo, _ := setupTestRepo(t)
+	repo, pool := setupTestRepo(t)
 	ctx := context.Background()
 	pair := domain.CurrencyPair{Base: "USD", Quote: "MXN"}
 
 	j1 := enqueueAndClaim(t, repo, pair)
-	newerTime := time.Now().UTC().Truncate(time.Microsecond)
-	if err := repo.CompleteUpdate(ctx, j1.ID, j1.Attempts, decimal.RequireFromString("20.50000000"), newerTime); err != nil {
+	if err := repo.CompleteUpdate(ctx, j1.ID, j1.Attempts, decimal.RequireFromString("20.50000000")); err != nil {
 		t.Fatal(err)
 	}
 	j2 := enqueueAndClaim(t, repo, pair)
-	if err := repo.CompleteUpdate(ctx, j2.ID, j2.Attempts, decimal.RequireFromString("19.99000000"), newerTime.Add(-5*time.Second)); err != nil {
+	if err := repo.CompleteUpdate(ctx, j2.ID, j2.Attempts, decimal.RequireFromString("19.99000000")); err != nil {
+		t.Fatal(err)
+	}
+	// Make the second job older by timestamp to distinguish time ordering from ID ordering.
+	if _, err := pool.Exec(ctx, `UPDATE quote_updates SET fetched_at = '2000-01-01T00:00:00Z' WHERE id = $1`, j2.ID); err != nil {
 		t.Fatal(err)
 	}
 	if claimed, err := repo.ClaimNext(ctx, time.Minute); err != nil || claimed != nil {
@@ -220,9 +222,12 @@ func TestIntegrationFailedRefreshPreservesLatest(t *testing.T) {
 		t.Fatalf("latest before completion: %v", err)
 	}
 	price := decimal.RequireFromString("1.234500")
-	fetchedAt := time.Now().UTC().Truncate(time.Microsecond)
-	if err := repo.CompleteUpdate(ctx, first.ID, first.Attempts, price, fetchedAt); err != nil {
+	if err := repo.CompleteUpdate(ctx, first.ID, first.Attempts, price); err != nil {
 		t.Fatal(err)
+	}
+	completed, err := repo.GetUpdateByID(ctx, first.ID)
+	if err != nil || completed.FetchedAt == nil {
+		t.Fatalf("completed=%+v err=%v", completed, err)
 	}
 	refresh := enqueueAndClaim(t, repo, pair)
 	if err := repo.FailUpdate(ctx, refresh.ID, refresh.Attempts, "provider unavailable"); err != nil {
@@ -233,7 +238,7 @@ func TestIntegrationFailedRefreshPreservesLatest(t *testing.T) {
 		t.Fatalf("failed=%+v err=%v", failed, err)
 	}
 	latest, err := repo.GetLatestByPair(ctx, pair)
-	if err != nil || latest.UpdateID != first.ID || !latest.Price.Equal(price) || !latest.FetchedAt.Equal(fetchedAt) {
+	if err != nil || latest.UpdateID != first.ID || !latest.Price.Equal(price) || !latest.FetchedAt.Equal(*completed.FetchedAt) {
 		t.Fatalf("latest=%+v err=%v", latest, err)
 	}
 }
@@ -259,18 +264,20 @@ func TestIntegrationFutureRetryIsNotClaimed(t *testing.T) {
 }
 
 func TestIntegrationEqualFetchedTimeUsesDescendingID(t *testing.T) {
-	repo, _ := setupTestRepo(t)
+	repo, pool := setupTestRepo(t)
 	pair := domain.CurrencyPair{Base: "EUR", Quote: "USD"}
-	fetchedAt := time.Now().UTC().Truncate(time.Microsecond)
 	var winner uuid.UUID
 	for range 4 {
 		job := enqueueAndClaim(t, repo, pair)
 		if job.ID.String() > winner.String() {
 			winner = job.ID
 		}
-		if err := repo.CompleteUpdate(t.Context(), job.ID, job.Attempts, decimal.NewFromInt(1), fetchedAt); err != nil {
+		if err := repo.CompleteUpdate(t.Context(), job.ID, job.Attempts, decimal.NewFromInt(1)); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if _, err := pool.Exec(t.Context(), `UPDATE quote_updates SET fetched_at = NOW() WHERE currency_pair = $1`, pair.String()); err != nil {
+		t.Fatal(err)
 	}
 	latest, err := repo.GetLatestByPair(t.Context(), pair)
 	if err != nil || latest.UpdateID != winner {
@@ -446,7 +453,7 @@ func TestIntegrationOlderKeyReplayPreservesNewerActiveJob(t *testing.T) {
 	if err != nil || claim == nil || claim.ID != older.ID {
 		t.Fatalf("claim=%+v err=%v", claim, err)
 	}
-	if err := repo.CompleteUpdate(ctx, claim.ID, claim.Attempts, decimal.NewFromInt(2), time.Now()); err != nil {
+	if err := repo.CompleteUpdate(ctx, claim.ID, claim.Attempts, decimal.NewFromInt(2)); err != nil {
 		t.Fatal(err)
 	}
 	newer, created, err := repo.EnqueueUpdate(ctx, pair, "newer-key")

@@ -146,17 +146,17 @@ func (r *QuoteRepository) ClaimNext(ctx context.Context, leaseDuration time.Dura
 	return &job, nil
 }
 
-func (r *QuoteRepository) CompleteUpdate(ctx context.Context, id uuid.UUID, attempt int, price decimal.Decimal, fetchedAt time.Time) error {
+func (r *QuoteRepository) CompleteUpdate(ctx context.Context, id uuid.UUID, attempt int, price decimal.Decimal) error {
 	const query = `
 		UPDATE quote_updates
 		SET status = 'completed',
 		    price = $2::numeric,
-		    fetched_at = $3,
+		    fetched_at = clock_timestamp(),
 		    error_message = NULL,
 		    available_at = NULL
-		WHERE id = $1 AND status = 'processing' AND attempts = $4
+		WHERE id = $1 AND status = 'processing' AND attempts = $3
 	`
-	return r.execLeaseGuarded(ctx, "complete update", query, id, domain.FormatPrice(price), fetchedAt.UTC(), attempt)
+	return r.execLeaseGuarded(ctx, "complete update", query, id, domain.FormatPrice(price), attempt)
 }
 
 func (r *QuoteRepository) ScheduleRetry(ctx context.Context, id uuid.UUID, attempt int, delay time.Duration, errMsg string) error {

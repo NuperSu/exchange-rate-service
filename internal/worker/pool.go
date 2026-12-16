@@ -19,7 +19,7 @@ const PersistShutdownTimeout = 5 * time.Second
 
 type JobStore interface {
 	ClaimNext(ctx context.Context, leaseDuration time.Duration) (*domain.ClaimedJob, error)
-	CompleteUpdate(ctx context.Context, id uuid.UUID, attempt int, price decimal.Decimal, fetchedAt time.Time) error
+	CompleteUpdate(ctx context.Context, id uuid.UUID, attempt int, price decimal.Decimal) error
 	ScheduleRetry(ctx context.Context, id uuid.UUID, attempt int, delay time.Duration, errMsg string) error
 	FailUpdate(ctx context.Context, id uuid.UUID, attempt int, errMsg string) error
 }
@@ -167,7 +167,7 @@ func (p *Pool) processJob(ctx context.Context, workerID int, job domain.ClaimedJ
 		return
 	}
 
-	err = p.store.CompleteUpdate(persistCtx, job.ID, job.Attempts, rate, time.Now().UTC())
+	err = p.store.CompleteUpdate(persistCtx, job.ID, job.Attempts, rate)
 	if err == nil {
 		log.Info("quote update completed", slog.String("price", domain.FormatPrice(rate)))
 	} else if !errors.Is(err, domain.ErrLeaseLost) {

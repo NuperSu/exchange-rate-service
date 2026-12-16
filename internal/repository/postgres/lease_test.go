@@ -29,17 +29,16 @@ func TestIntegrationStaleLeaseCannotWrite(t *testing.T) {
 	if err != nil || second == nil {
 		t.Fatalf("reclaim: %v %v", second, err)
 	}
-	now := time.Now().UTC()
 	price := decimal.RequireFromString("0.00005441700")
 	for _, terminal := range []bool{false, true} {
 		if terminal {
-			if err = repo.CompleteUpdate(ctx, job.ID, second.Attempts, price, now); err != nil {
+			if err = repo.CompleteUpdate(ctx, job.ID, second.Attempts, price); err != nil {
 				t.Fatal(err)
 			}
 		}
 		operations := []func() error{
 			func() error {
-				return repo.CompleteUpdate(ctx, job.ID, first.Attempts, decimal.NewFromInt(9), now.Add(time.Hour))
+				return repo.CompleteUpdate(ctx, job.ID, first.Attempts, decimal.NewFromInt(9))
 			},
 			func() error { return repo.FailUpdate(ctx, job.ID, first.Attempts, "stale") },
 			func() error { return repo.ScheduleRetry(ctx, job.ID, first.Attempts, time.Second, "stale") },

@@ -16,7 +16,7 @@ const (
 	StatusFailed     UpdateStatus = "failed"
 )
 
-// QuoteUpdate includes a price and fetch time only after completion.
+// QuoteUpdate includes a price and database timestamp only after completion.
 type QuoteUpdate struct {
 	ID           uuid.UUID
 	CurrencyPair CurrencyPair

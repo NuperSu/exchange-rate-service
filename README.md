@@ -45,7 +45,7 @@ Poll the path from your `Location` header while the status is `pending` or `proc
 curl "$base/api/v1/quotes/updates/0195a1b2-7c8d-7000-8000-000000000001"
 ```
 
-A completed update includes the midpoint and the UTC time when the worker fetched the quote. For example, a bid of `21.4708` and an ask of `21.4772` give a price of `21.4740`.
+A completed update includes the midpoint and the UTC time when PostgreSQL recorded the successful update. For example, a bid of `21.4708` and an ask of `21.4772` give a price of `21.4740`.
 
 ```json
 {
@@ -90,7 +90,7 @@ Workers retry temporary failures with exponential backoff. Interrupted attempts 
 
 The client checks that both currencies match the request, both prices are positive and the bid does not exceed the ask. It calculates `(bid + ask) × 0.5` with `shopspring/decimal`. Only the midpoint is stored as PostgreSQL `NUMERIC`. The API returns a decimal string that preserves the greater of the two input scales, with one extra decimal place if needed for the exact midpoint.
 
-The worker saves the price and fetch time in one update. The database stores the fetch time as `fetched_at`. The API exposes that timestamp as `updated_at`. A partial index on completed rows helps PostgreSQL find the most recent quote for a pair. If two timestamps match, the larger update ID wins. The service keeps updates and idempotency keys indefinitely, so the index grows with the history.
+PostgreSQL sets `fetched_at` with `clock_timestamp()` in the same statement that saves the price. All workers use this shared clock for latest-quote ordering. The API exposes the timestamp as `updated_at`. A partial index on completed rows helps PostgreSQL find the most recent quote for a pair. If two timestamps match, the larger update ID wins. The service keeps updates and idempotency keys indefinitely, so the index grows with the history.
 
 ## Local development
 

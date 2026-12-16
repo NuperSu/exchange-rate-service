@@ -196,15 +196,22 @@ func TestIntegrationConcurrentWorkersClaimDistinctJobs(t *testing.T) {
 }
 
 func TestIntegrationHistoricalQuoteAfterAllowlistChange(t *testing.T) {
-	repo, _ := setupTestRepo(t)
+	repo, dbPool := setupTestRepo(t)
 	ctx := t.Context()
 
 	pair := domain.CurrencyPair{Base: "EUR", Quote: "MXN"}
 	job := enqueueAndClaim(t, repo, pair)
 	wantPrice := decimal.RequireFromString("21.4740")
-	fetchedAt := time.Now().UTC().Truncate(time.Microsecond)
-	if err := repo.CompleteUpdate(ctx, job.ID, job.Attempts, wantPrice, fetchedAt); err != nil {
+	var before, after time.Time
+	if err := dbPool.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.CompleteUpdate(ctx, job.ID, job.Attempts, wantPrice); err != nil {
 		t.Fatalf("CompleteUpdate: %v", err)
+	}
+
+	if err := dbPool.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&after); err != nil {
+		t.Fatal(err)
 	}
 
 	svc := service.NewQuoteService(repo, []string{"USD", "EUR"}, nil)
@@ -219,8 +226,8 @@ func TestIntegrationHistoricalQuoteAfterAllowlistChange(t *testing.T) {
 	if got.Price == nil || domain.FormatPrice(*got.Price) != "21.4740" {
 		t.Fatalf("got price = %v, want 21.4740", got.Price)
 	}
-	if got.FetchedAt == nil || !got.FetchedAt.Equal(fetchedAt) {
-		t.Fatalf("got fetched_at = %v, want %v", got.FetchedAt, fetchedAt)
+	if got.FetchedAt == nil || got.FetchedAt.Before(before) || got.FetchedAt.After(after) {
+		t.Fatalf("fetched_at = %v, want between %v and %v", got.FetchedAt, before, after)
 	}
 
 	if _, err := svc.RequestUpdate(ctx, "EUR/MXN", ""); !errors.Is(err, domain.ErrUnsupportedCurrency) {
