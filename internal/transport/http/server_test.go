@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 	"time"
 
 	"exchange-rate-service/internal/config"
@@ -15,9 +17,7 @@ import (
 
 func TestSlowUpdateBodyReturnsServiceUnavailable(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	cfg := config.Config{
 		HTTPRequestTimeout: 100 * time.Millisecond,
 		HTTPReadTimeout:    5 * time.Second,
@@ -36,27 +36,18 @@ func TestSlowUpdateBodyReturnsServiceUnavailable(t *testing.T) {
 	}()
 
 	conn, err := net.DialTimeout("tcp", listener.Addr().String(), time.Second)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer func() { _ = conn.Close() }()
-	if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, conn.SetDeadline(time.Now().Add(2*time.Second)))
 	const partial = "POST /api/v1/quotes/updates HTTP/1.1\r\nHost: localhost\r\n" +
 		"Content-Type: application/json\r\nContent-Length: 27\r\n\r\n{"
-	if _, err := io.WriteString(conn, partial); err != nil {
-		t.Fatal(err)
-	}
+	_, err = io.WriteString(conn, partial)
+	require.NoError(t, err)
 	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer func() { _ = resp.Body.Close() }()
 	var got errorEnvelope
-	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&got))
 	if resp.StatusCode != http.StatusServiceUnavailable || got.Error.Code != "SERVICE_UNAVAILABLE" {
 		t.Fatalf("status=%d error=%+v", resp.StatusCode, got.Error)
 	}

@@ -14,7 +14,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"exchange-rate-service/api"
 	"exchange-rate-service/internal/domain"
 )
 
@@ -47,18 +46,11 @@ type createQuoteUpdateRequest struct {
 type quoteUpdateResponse struct {
 	ID           string `json:"id"`
 	CurrencyPair string `json:"currency_pair"`
-	Status       string `json:"status"`
+	Status       string `json:"status,omitempty"`
 	Price        string `json:"price,omitempty"`
 	FetchedAt    string `json:"updated_at,omitempty"`
 	Error        string `json:"error,omitempty"`
-	CreatedAt    string `json:"created_at"`
-}
-
-type latestQuoteResponse struct {
-	ID           string `json:"id"`
-	CurrencyPair string `json:"currency_pair"`
-	Price        string `json:"price"`
-	FetchedAt    string `json:"updated_at"`
+	CreatedAt    string `json:"created_at,omitempty"`
 }
 
 type errorEnvelope struct {
@@ -132,7 +124,7 @@ func (h *handler) getLatestQuote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.writeJSON(w, http.StatusOK, latestQuoteResponse{
+	h.writeJSON(w, http.StatusOK, quoteUpdateResponse{
 		ID:           latest.UpdateID.String(),
 		CurrencyPair: latest.CurrencyPair.String(),
 		Price:        domain.FormatPrice(latest.Price),
@@ -155,16 +147,6 @@ func (h *handler) readyz(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	h.writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
-}
-
-func (h *handler) openAPISpec(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
-	_, _ = w.Write(api.OpenAPISpec)
-}
-
-func (h *handler) swaggerUI(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write(api.SwaggerUI)
 }
 
 func (h *handler) handleDomainError(w http.ResponseWriter, err error) {
@@ -191,12 +173,7 @@ func (h *handler) handleDomainError(w http.ResponseWriter, err error) {
 }
 
 func (h *handler) writeError(w http.ResponseWriter, status int, code, message string) {
-	h.writeJSON(w, status, errorEnvelope{
-		Error: errorDetail{
-			Code:    code,
-			Message: message,
-		},
-	})
+	h.writeJSON(w, status, errorEnvelope{Error: errorDetail{Code: code, Message: message}})
 }
 
 func (h *handler) writeJSON(w http.ResponseWriter, status int, payload any) {

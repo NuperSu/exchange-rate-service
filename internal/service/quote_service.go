@@ -31,16 +31,8 @@ type QuoteService struct {
 	notifier  JobNotifier
 }
 
-func NewQuoteService(
-	store QuoteStore,
-	supported []string,
-	notifier JobNotifier,
-) *QuoteService {
-	return &QuoteService{
-		store:     store,
-		supported: slices.Clone(supported),
-		notifier:  notifier,
-	}
+func NewQuoteService(store QuoteStore, supported []string, notifier JobNotifier) *QuoteService {
+	return &QuoteService{store: store, supported: slices.Clone(supported), notifier: notifier}
 }
 
 func (s *QuoteService) RequestUpdate(ctx context.Context, rawPair, rawIdempotencyKey string) (domain.QuoteUpdate, error) {
@@ -83,16 +75,11 @@ func sanitizeIdempotencyKey(raw string) (string, error) {
 		return "", fmt.Errorf("%w: value must be valid UTF-8", domain.ErrInvalidIdempotencyKey)
 	}
 	key := strings.TrimSpace(raw)
-	if key == "" {
-		return "", nil
-	}
 	if len(key) > maxIdempotencyKeyLen {
 		return "", fmt.Errorf("%w: length exceeds %d bytes", domain.ErrInvalidIdempotencyKey, maxIdempotencyKeyLen)
 	}
-	for _, r := range key {
-		if unicode.IsControl(r) {
-			return "", fmt.Errorf("%w: control characters are not allowed", domain.ErrInvalidIdempotencyKey)
-		}
+	if strings.ContainsFunc(key, unicode.IsControl) {
+		return "", fmt.Errorf("%w: control characters are not allowed", domain.ErrInvalidIdempotencyKey)
 	}
 	return key, nil
 }

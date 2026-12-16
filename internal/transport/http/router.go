@@ -7,6 +7,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+
+	"exchange-rate-service/api"
 )
 
 func NewRouter(svc QuoteService, ready ReadinessChecker, logger *slog.Logger) http.Handler {
@@ -22,8 +24,8 @@ func NewRouter(svc QuoteService, ready ReadinessChecker, logger *slog.Logger) ht
 
 	r.Get("/healthz", h.healthz)
 	r.Get("/readyz", h.readyz)
-	r.Get("/openapi.yaml", h.openAPISpec)
-	r.Get("/docs", h.swaggerUI)
+	r.Get("/openapi.yaml", static("application/yaml", api.OpenAPISpec))
+	r.Get("/docs", static("text/html", api.SwaggerUI))
 
 	r.Route("/api/v1/quotes", func(r chi.Router) {
 		r.Post("/updates", h.createQuoteUpdate)
@@ -38,6 +40,13 @@ func NewRouter(svc QuoteService, ready ReadinessChecker, logger *slog.Logger) ht
 	})
 
 	return r
+}
+
+func static(contentType string, body []byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", contentType+"; charset=utf-8")
+		_, _ = w.Write(body)
+	}
 }
 
 func requestLoggerMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
