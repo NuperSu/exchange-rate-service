@@ -2,12 +2,13 @@ package postgres
 
 import (
 	"context"
-	"errors"
 	"net"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 
 	"exchange-rate-service/internal/config"
 	"exchange-rate-service/internal/service"
@@ -27,19 +28,9 @@ func TestIntegrationBlockedEnqueue(t *testing.T) {
 			repo, pool := setupTestRepo(t)
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			lock, err := pool.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = lock.Rollback(context.Background()) }()
-			if _, err := lock.Exec(ctx, "LOCK TABLE quote_updates IN SHARE MODE"); err != nil {
-				t.Fatal(err)
-			}
-
+			lock := lockTable(t, ctx, pool, "quote_updates")
 			listener, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			svc := service.NewQuoteService(repo, []string{"EUR", "MXN"}, nil)
 			router := httptransport.NewRouter(svc, pool, nil)
 			cfg := config.Config{HTTPRequestTimeout: tc.requestTimeout, ShutdownTimeout: 100 * time.Millisecond}
@@ -64,42 +55,15 @@ func TestIntegrationBlockedEnqueue(t *testing.T) {
 			waitForBlockedQueries(t, ctx, lock, 1)
 			if tc.shutdown {
 				stop()
-				select {
-				case err := <-done:
-					if !errors.Is(err, context.DeadlineExceeded) {
-						t.Fatalf("shutdown error = %v", err)
-					}
-				case <-time.After(time.Second):
-					t.Fatal("server did not honor shutdown timeout")
-				}
-				select {
-				case got := <-status:
-					if got != 0 {
-						t.Fatalf("expected closed connection, got HTTP %d", got)
-					}
-				case <-time.After(time.Second):
-					t.Fatal("client connection remained open after shutdown")
-				}
+				require.ErrorIs(t, receive(t, done, time.Second), context.DeadlineExceeded)
+				require.Zero(t, receive(t, status, time.Second))
 			} else {
-				if got := <-status; got != http.StatusServiceUnavailable {
-					t.Fatalf("expected HTTP 503, got %d", got)
-				}
+				require.Equal(t, http.StatusServiceUnavailable, receive(t, status, 3*time.Second))
 				stop()
-				if err := <-done; err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, receive(t, done, time.Second))
 			}
-
-			deadline := time.Now().Add(time.Second)
-			for pool.Stat().AcquiredConns() != 1 {
-				if time.Now().After(deadline) {
-					t.Fatal("blocked request kept its database connection")
-				}
-				time.Sleep(5 * time.Millisecond)
-			}
-			if err := lock.Rollback(ctx); err != nil {
-				t.Fatal(err)
-			}
+			require.Eventually(t, func() bool { return pool.Stat().AcquiredConns() == 1 }, time.Second, 5*time.Millisecond)
+			require.NoError(t, lock.Rollback(ctx))
 			var count int
 			if err := pool.QueryRow(ctx, "SELECT count(*) FROM quote_updates").Scan(&count); err != nil || count != 0 {
 				t.Fatalf("updates after cancellation = %d, err = %v", count, err)

@@ -2,171 +2,98 @@ package postgres
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
-	"exchange-rate-service/internal/domain"
 	"github.com/shopspring/decimal"
+	"github.com/stretchr/testify/require"
+
+	"exchange-rate-service/internal/domain"
 )
 
 func TestIntegrationStaleLeaseCannotWrite(t *testing.T) {
-	repo, pool := setupTestRepo(t)
-	ctx := context.Background()
-	pair := domain.CurrencyPair{Base: "EUR", Quote: "USD"}
-	job, _, err := repo.EnqueueUpdate(ctx, pair, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	first, err := repo.ClaimNext(ctx, time.Minute)
-	if err != nil || first == nil {
-		t.Fatalf("claim: %v %v", first, err)
-	}
-	if _, err = pool.Exec(ctx, `UPDATE quote_updates SET available_at=NOW()-INTERVAL '1 second' WHERE id=$1`, job.ID); err != nil {
-		t.Fatal(err)
-	}
-	second, err := repo.ClaimNext(ctx, time.Minute)
-	if err != nil || second == nil {
-		t.Fatalf("reclaim: %v %v", second, err)
-	}
-	price := decimal.RequireFromString("0.00005441700")
-	for _, terminal := range []bool{false, true} {
-		if terminal {
-			if err = repo.CompleteUpdate(ctx, job.ID, second.Attempts, price); err != nil {
-				t.Fatal(err)
+	for _, mode := range []string{"expired", "retry"} {
+		t.Run(mode, func(t *testing.T) {
+			r, pool := setupTestRepo(t)
+			ctx := t.Context()
+			first := enqueueAndClaim(t, r, eurUSD)
+			id := first.ID
+			if mode == "retry" {
+				require.NoError(t, r.ScheduleRetry(ctx, id, first.Attempts, time.Hour, "temporary"))
+				early, err := r.ClaimNext(ctx, time.Minute)
+				require.NoError(t, err)
+				require.Nil(t, early)
 			}
-		}
-		operations := []func() error{
-			func() error {
-				return repo.CompleteUpdate(ctx, job.ID, first.Attempts, decimal.NewFromInt(9))
-			},
-			func() error { return repo.FailUpdate(ctx, job.ID, first.Attempts, "stale") },
-			func() error { return repo.ScheduleRetry(ctx, job.ID, first.Attempts, time.Second, "stale") },
-		}
-		for _, operation := range operations {
-			if err = operation(); !errors.Is(err, domain.ErrLeaseLost) {
-				t.Fatalf("stale write: %v", err)
+			_, err := pool.Exec(ctx, "UPDATE quote_updates SET available_at=NOW()-INTERVAL '1 second' WHERE id=$1", id)
+			require.NoError(t, err)
+			second := claim(t, r, id)
+			require.Equal(t, first.Attempts+1, second.Attempts)
+			stale := func() {
+				t.Helper()
+				require.ErrorIs(t, r.CompleteUpdate(ctx, id, first.Attempts, decimal.NewFromInt(9)), domain.ErrLeaseLost)
+				require.ErrorIs(t, r.FailUpdate(ctx, id, first.Attempts, "stale"), domain.ErrLeaseLost)
+				require.ErrorIs(t, r.ScheduleRetry(ctx, id, first.Attempts, time.Second, "stale"), domain.ErrLeaseLost)
 			}
-		}
-	}
-	latest, err := repo.GetLatestByPair(ctx, pair)
-	if err != nil || domain.FormatPrice(latest.Price) != "0.00005441700" {
-		t.Fatalf("latest=%+v err=%v", latest, err)
-	}
-	current, err := repo.GetUpdateByID(ctx, job.ID)
-	if err != nil || current.Status != domain.StatusCompleted {
-		t.Fatalf("current=%+v err=%v", current, err)
+			stale()
+			require.NoError(t, r.CompleteUpdate(ctx, id, second.Attempts, decimal.RequireFromString("0.00005441700")))
+			stale()
+			latest, err := r.GetLatestByPair(ctx, eurUSD)
+			require.NoError(t, err)
+			require.Equal(t, "0.00005441700", domain.FormatPrice(latest.Price))
+			current, err := r.GetUpdateByID(ctx, id)
+			require.NoError(t, err)
+			require.Equal(t, domain.StatusCompleted, current.Status)
+		})
 	}
 }
 
 func TestIntegrationLeaseStartsAfterLockWait(t *testing.T) {
-	repo, pool := setupTestRepo(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	lock, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = lock.Rollback(context.Background()) }()
-
-	// Prepare the claim before locking so execution, not statement preparation, waits.
-	const lease = time.Minute
-	if _, err := repo.ClaimNext(ctx, lease); err != nil {
-		t.Fatal(err)
-	}
-	pair := domain.CurrencyPair{Base: "EUR", Quote: "USD"}
-	job, _, err := repo.EnqueueUpdate(ctx, pair, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := lock.Exec(ctx, "LOCK TABLE quote_updates IN SHARE MODE"); err != nil {
-		t.Fatal(err)
-	}
-
-	done := make(chan error, 1)
-	go func() {
-		_, err := repo.ClaimNext(ctx, lease)
-		done <- err
-	}()
-	waitForBlockedQueries(t, ctx, lock, 1)
-	var beforeRelease time.Time
-	if err := lock.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&beforeRelease); err != nil {
-		t.Fatal(err)
-	}
-	if err := lock.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	var until time.Time
-	if err := pool.QueryRow(ctx, "SELECT available_at FROM quote_updates WHERE id = $1", job.ID).Scan(&until); err != nil {
-		t.Fatal(err)
-	}
-	if until.Before(beforeRelease.Add(lease)) {
-		t.Fatalf("lease started at %v while the claim was still blocked at %v", until.Add(-lease), beforeRelease)
+	for _, mode := range []string{"claim", "retry"} {
+		t.Run(mode, func(t *testing.T) {
+			r, pool := setupTestRepo(t)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			const delay = time.Minute
+			lock, err := pool.Begin(ctx)
+			require.NoError(t, err)
+			defer func() { _ = lock.Rollback(context.Background()) }()
+			// Warm the claim on a separate connection so execution waits on the table lock.
+			_, err = r.ClaimNext(ctx, delay)
+			require.NoError(t, err)
+			u := enqueue(t, r, eurUSD, "", true)
+			write := func() error { _, err := r.ClaimNext(ctx, delay); return err }
+			if mode == "retry" {
+				job := claim(t, r, u.ID)
+				write = func() error { return r.ScheduleRetry(ctx, u.ID, job.Attempts, delay, "temporary") }
+			}
+			_, err = lock.Exec(ctx, "LOCK TABLE quote_updates IN SHARE MODE")
+			require.NoError(t, err)
+			done := make(chan error, 1)
+			go func() { done <- write() }()
+			waitForBlockedQueries(t, ctx, lock, 1)
+			var before, until time.Time
+			require.NoError(t, lock.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&before))
+			require.NoError(t, lock.Rollback(ctx))
+			require.NoError(t, <-done)
+			require.NoError(t, pool.QueryRow(ctx, "SELECT available_at FROM quote_updates WHERE id=$1", u.ID).Scan(&until))
+			require.GreaterOrEqual(t, until.Sub(before), delay)
+		})
 	}
 }
 
 func TestIntegrationClaimSkipsLockedRow(t *testing.T) {
-	repo, pool := setupTestRepo(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	pair := domain.CurrencyPair{Base: "EUR", Quote: "USD"}
-	first, _, err := repo.EnqueueUpdate(ctx, pair, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, _, err := repo.EnqueueUpdate(ctx, domain.CurrencyPair{Base: "GBP", Quote: "USD"}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err = tx.Exec(ctx, `SELECT id FROM quote_updates WHERE id=$1 FOR UPDATE`, first.ID); err != nil {
-		t.Fatal(err)
-	}
-	claimed, err := repo.ClaimNext(ctx, time.Minute)
-	if err != nil || claimed == nil || claimed.ID != second.ID {
-		t.Fatalf("claimed=%+v err=%v", claimed, err)
-	}
-}
-
-func TestIntegrationRetryDelayStartsAfterLockWait(t *testing.T) {
-	repo, pool := setupTestRepo(t)
+	r, pool := setupTestRepo(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	job := enqueueAndClaim(t, repo, domain.CurrencyPair{Base: "EUR", Quote: "USD"})
-	lock, err := pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = lock.Rollback(context.Background()) }()
-	if _, err := lock.Exec(ctx, `LOCK TABLE quote_updates IN SHARE MODE`); err != nil {
-		t.Fatal(err)
-	}
-	const delay = time.Minute
-	done := make(chan error, 1)
-	go func() { done <- repo.ScheduleRetry(ctx, job.ID, job.Attempts, delay, "temporary") }()
-	waitForBlockedQueries(t, ctx, lock, 1)
-	var beforeRelease time.Time
-	if err := lock.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&beforeRelease); err != nil {
-		t.Fatal(err)
-	}
-	if err := lock.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-	var availableAt time.Time
-	if err := pool.QueryRow(ctx, `SELECT available_at FROM quote_updates WHERE id=$1`, job.ID).Scan(&availableAt); err != nil {
-		t.Fatal(err)
-	}
-	if availableAt.Before(beforeRelease.Add(delay)) {
-		t.Fatalf("retry scheduled at %v before lock release plus delay %v", availableAt, beforeRelease.Add(delay))
-	}
+	first := enqueue(t, r, eurUSD, "", true)
+	second := enqueue(t, r, gbpUSD, "", true)
+	tx, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	_, err = tx.Exec(ctx, "SELECT id FROM quote_updates WHERE id=$1 FOR UPDATE", first.ID)
+	require.NoError(t, err)
+	job, err := r.ClaimNext(ctx, time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	require.Equal(t, second.ID, job.ID)
 }

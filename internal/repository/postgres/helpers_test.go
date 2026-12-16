@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/require"
 
 	"exchange-rate-service/internal/domain"
 )
@@ -18,9 +19,7 @@ import (
 func setupTestRepo(t *testing.T) (*QuoteRepository, *pgxpool.Pool) {
 	t.Helper()
 	pool := setupTestDatabase(t)
-	if err := RunMigrations(context.Background(), pool); err != nil {
-		t.Fatalf("run migrations: %v", err)
-	}
+	require.NoError(t, RunMigrations(context.Background(), pool))
 	return NewQuoteRepository(pool), pool
 }
 
@@ -40,14 +39,11 @@ func setupTestDatabase(t *testing.T) *pgxpool.Pool {
 	}
 	ctx := context.Background()
 	admin, err := NewPool(ctx, dsn, 2, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(admin.Close)
 	schema := "test_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
-		t.Fatal(err)
-	}
+	_, err = admin.Exec(ctx, "CREATE SCHEMA "+schema)
+	require.NoError(t, err)
 	t.Cleanup(func() {
 		if _, err := admin.Exec(ctx, "DROP SCHEMA "+schema+" CASCADE"); err != nil {
 			t.Error(err)
@@ -57,9 +53,7 @@ func setupTestDatabase(t *testing.T) *pgxpool.Pool {
 	params.Set("search_path", schema)
 	u.RawQuery = params.Encode()
 	pool, err := NewPool(ctx, u.String(), 10, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(pool.Close)
 
 	return pool
@@ -67,15 +61,19 @@ func setupTestDatabase(t *testing.T) *pgxpool.Pool {
 
 func enqueueAndClaim(t *testing.T, repo *QuoteRepository, pair domain.CurrencyPair) *domain.ClaimedJob {
 	t.Helper()
-	update, _, err := repo.EnqueueUpdate(t.Context(), pair, "")
-	if err != nil {
-		t.Fatal(err)
+	return claim(t, repo, enqueue(t, repo, pair, "", true).ID)
+}
+
+func receive[T any](t *testing.T, ch <-chan T, timeout time.Duration) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(timeout):
+		t.Fatal("timed out waiting for result")
 	}
-	job, err := repo.ClaimNext(t.Context(), time.Minute)
-	if err != nil || job == nil || job.ID != update.ID {
-		t.Fatalf("claim=%+v err=%v, want id=%s", job, err, update.ID)
-	}
-	return job
+	var zero T
+	return zero
 }
 
 func waitForBlockedQueries(t *testing.T, ctx context.Context, lock pgx.Tx, count int) {
@@ -87,12 +85,20 @@ func waitForBlockedQueries(t *testing.T, ctx context.Context, lock pgx.Tx, count
 			FROM pg_locks
 			WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
 		`).Scan(&blocked)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		if blocked >= count {
 			return
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+}
+
+func lockTable(t *testing.T, ctx context.Context, pool *pgxpool.Pool, table string) pgx.Tx {
+	t.Helper()
+	tx, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	_, err = tx.Exec(ctx, "LOCK TABLE "+pgx.Identifier{table}.Sanitize()+" IN SHARE MODE")
+	require.NoError(t, err)
+	return tx
 }

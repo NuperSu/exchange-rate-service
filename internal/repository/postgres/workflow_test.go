@@ -3,7 +3,6 @@ package postgres
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/shopspring/decimal"
+	"github.com/stretchr/testify/require"
 
 	"exchange-rate-service/internal/domain"
 	"exchange-rate-service/internal/provider"
@@ -62,33 +62,25 @@ func TestIntegrationHTTPWorkerRestart(t *testing.T) {
 		return result
 	}
 	id := request("POST", "updates", `{"currency_pair":"IDR/USD"}`, 202)["id"]
-	select {
-	case <-time.After(3 * time.Second):
-		t.Fatal("provider was not called")
-	case <-started:
-	}
+	receive(t, started, 3*time.Second)
 	stop()
 	path := "updates/" + id
-	if got := request("GET", path, "", 200); got["status"] != "pending" {
-		t.Fatal(got)
-	}
+	require.Equal(t, "pending", request("GET", path, "", 200)["status"])
 	_, shutdown := start()
 	defer shutdown()
 	deadline := time.Now().Add(3 * time.Second)
-	for {
-		got := request("GET", path, "", 200)
-		if got["status"] == "completed" {
-			latest := request("GET", "latest?pair=IDR/USD", "", 200)
-			if latest["id"] != id || got["price"] != "0.00005441700" || latest["price"] != got["price"] || latest["updated_at"] == "" || latest["updated_at"] != got["updated_at"] {
-				t.Fatalf("update=%v latest=%v", got, latest)
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("did not complete: %v", got)
-		}
+	got := request("GET", path, "", 200)
+	for got["status"] != "completed" {
+		require.True(t, time.Now().Before(deadline), got)
 		time.Sleep(10 * time.Millisecond)
+		got = request("GET", path, "", 200)
 	}
+	latest := request("GET", "latest?pair=IDR/USD", "", 200)
+	require.Equal(t, id, latest["id"])
+	require.Equal(t, "0.00005441700", got["price"])
+	require.Equal(t, got["price"], latest["price"])
+	require.NotEmpty(t, latest["updated_at"])
+	require.Equal(t, got["updated_at"], latest["updated_at"])
 }
 
 type blockingProvider struct {
@@ -117,81 +109,44 @@ func TestIntegrationConcurrentWorkersClaimDistinctJobs(t *testing.T) {
 	defer cancel()
 
 	pairs := []domain.CurrencyPair{
-		{Base: "USD", Quote: "MXN"},
-		{Base: "MXN", Quote: "USD"},
-		{Base: "USD", Quote: "EUR"},
-		{Base: "EUR", Quote: "USD"},
-		{Base: "EUR", Quote: "MXN"},
-		{Base: "MXN", Quote: "EUR"},
+		{Base: "USD", Quote: "MXN"}, {Base: "MXN", Quote: "USD"}, {Base: "USD", Quote: "EUR"},
+		eurUSD, {Base: "EUR", Quote: "MXN"}, {Base: "MXN", Quote: "EUR"},
 	}
-
-	rates := make(map[domain.CurrencyPair]decimal.Decimal, len(pairs))
-	jobIDs := make(map[domain.CurrencyPair]uuid.UUID, len(pairs))
+	prov := &blockingProvider{make(chan domain.CurrencyPair, len(pairs)), make(chan struct{}), make(map[domain.CurrencyPair]decimal.Decimal)}
+	ids := map[domain.CurrencyPair]uuid.UUID{}
 	for i, pair := range pairs {
-		rates[pair] = decimal.RequireFromString("10.0000").Add(decimal.NewFromInt(int64(i)))
-		u, created, err := repo.EnqueueUpdate(ctx, pair, "")
-		if err != nil || !created {
-			t.Fatalf("enqueue %s: created=%v err=%v", pair, created, err)
-		}
-		jobIDs[pair] = u.ID
+		prov.rates[pair] = decimal.New(int64(i+10)*10000, -4)
+		ids[pair] = enqueue(t, repo, pair, "", true).ID
 	}
-
 	const workers = 4
-	prov := &blockingProvider{
-		started: make(chan domain.CurrencyPair, len(pairs)),
-		release: make(chan struct{}),
-		rates:   rates,
-	}
 	pool := worker.NewPool(repo, prov, slog.New(slog.DiscardHandler), worker.Config{
-		Count:          workers,
-		PollInterval:   time.Hour,
-		LeaseDuration:  time.Minute,
-		MaxAttempts:    3,
-		RetryBaseDelay: time.Millisecond,
-	})
+		Count: workers, PollInterval: time.Hour, LeaseDuration: time.Minute, MaxAttempts: 3, RetryBaseDelay: time.Millisecond})
 	pool.Start(ctx)
-	t.Cleanup(func() {
-		pool.Wait()
-		if extra := len(prov.started); extra != 0 {
-			t.Errorf("unexpected extra provider calls: %d", extra)
-		}
-	})
+	t.Cleanup(func() { pool.Wait(); require.Empty(t, prov.started) })
 
-	// Hold the first calls open until every worker owns a distinct job.
-	seen := make(map[domain.CurrencyPair]bool)
-	for len(seen) < len(pairs) {
-		select {
-		case pair := <-prov.started:
-			if _, expected := jobIDs[pair]; !expected || seen[pair] {
-				t.Fatalf("unexpected or duplicate provider call for %s", pair)
-			}
-			seen[pair] = true
-			if len(seen) == workers {
-				close(prov.release)
-			}
-		case <-ctx.Done():
-			t.Fatalf("only %d provider calls started with %d workers: %v", len(seen), workers, ctx.Err())
+	// Keep each worker occupied until all four have distinct jobs.
+	var seen []domain.CurrencyPair
+	for i := range pairs {
+		seen = append(seen, receive(t, prov.started, 5*time.Second))
+		if i+1 == workers {
+			close(prov.release)
 		}
 	}
-
+	require.ElementsMatch(t, pairs, seen)
 	for {
 		var completed int
-		if err := dbPool.QueryRow(ctx, "SELECT count(*) FROM quote_updates WHERE status = 'completed'").Scan(&completed); err != nil {
-			t.Fatalf("waiting for completed jobs: %v", err)
-		}
+		require.NoError(t, dbPool.QueryRow(ctx, "SELECT count(*) FROM quote_updates WHERE status = 'completed'").Scan(&completed))
 		if completed == len(pairs) {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	for _, pair := range pairs {
-		u, err := repo.GetUpdateByID(ctx, jobIDs[pair])
-		if err != nil {
-			t.Fatalf("GetUpdateByID(%s): %v", pair, err)
-		}
-		if u.Status != domain.StatusCompleted || u.Price == nil || !u.Price.Equal(rates[pair]) {
-			t.Errorf("job %s = %+v, want completed with price %s", pair, u, rates[pair])
-		}
+	for pair, id := range ids {
+		u, err := repo.GetUpdateByID(ctx, id)
+		require.NoError(t, err)
+		require.Equal(t, domain.StatusCompleted, u.Status)
+		require.NotNil(t, u.Price)
+		require.True(t, u.Price.Equal(prov.rates[pair]))
 	}
 }
 
@@ -203,37 +158,23 @@ func TestIntegrationHistoricalQuoteAfterAllowlistChange(t *testing.T) {
 	job := enqueueAndClaim(t, repo, pair)
 	wantPrice := decimal.RequireFromString("21.4740")
 	var before, after time.Time
-	if err := dbPool.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&before); err != nil {
-		t.Fatal(err)
-	}
-	if err := repo.CompleteUpdate(ctx, job.ID, job.Attempts, wantPrice); err != nil {
-		t.Fatalf("CompleteUpdate: %v", err)
-	}
+	require.NoError(t, dbPool.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&before))
+	require.NoError(t, repo.CompleteUpdate(ctx, job.ID, job.Attempts, wantPrice))
 
-	if err := dbPool.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&after); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, dbPool.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&after))
 
 	svc := service.NewQuoteService(repo, []string{"USD", "EUR"}, nil)
 
 	got, err := svc.GetUpdateByID(ctx, job.ID)
-	if err != nil {
-		t.Fatalf("GetUpdateByID after allowlist change: %v", err)
-	}
-	if got.ID != job.ID || got.CurrencyPair != pair || got.Status != domain.StatusCompleted {
-		t.Fatalf("got update = %+v, want completed %s", got, pair)
-	}
-	if got.Price == nil || domain.FormatPrice(*got.Price) != "21.4740" {
-		t.Fatalf("got price = %v, want 21.4740", got.Price)
-	}
-	if got.FetchedAt == nil || got.FetchedAt.Before(before) || got.FetchedAt.After(after) {
-		t.Fatalf("fetched_at = %v, want between %v and %v", got.FetchedAt, before, after)
-	}
-
-	if _, err := svc.RequestUpdate(ctx, "EUR/MXN", ""); !errors.Is(err, domain.ErrUnsupportedCurrency) {
-		t.Fatalf("RequestUpdate(EUR/MXN) error = %v, want ErrUnsupportedCurrency", err)
-	}
-	if _, err := svc.GetLatestQuote(ctx, "EUR/MXN"); !errors.Is(err, domain.ErrUnsupportedCurrency) {
-		t.Fatalf("GetLatestQuote(EUR/MXN) error = %v, want ErrUnsupportedCurrency", err)
-	}
+	require.NoError(t, err)
+	require.Equal(t, job.ID, got.ID)
+	require.Equal(t, pair, got.CurrencyPair)
+	require.Equal(t, domain.StatusCompleted, got.Status)
+	require.Equal(t, &wantPrice, got.Price)
+	require.NotNil(t, got.FetchedAt)
+	require.WithinRange(t, *got.FetchedAt, before, after)
+	_, err = svc.RequestUpdate(ctx, "EUR/MXN", "")
+	require.ErrorIs(t, err, domain.ErrUnsupportedCurrency)
+	_, err = svc.GetLatestQuote(ctx, "EUR/MXN")
+	require.ErrorIs(t, err, domain.ErrUnsupportedCurrency)
 }
