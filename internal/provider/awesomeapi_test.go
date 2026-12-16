@@ -8,11 +8,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"exchange-rate-service/internal/domain"
 )
 
+var eurMXN = domain.CurrencyPair{Base: "EUR", Quote: "MXN"}
+
 func TestAwesomeAPIGetRate(t *testing.T) {
-	pair := domain.CurrencyPair{Base: "EUR", Quote: "MXN"}
+
 	for _, tc := range []struct{ name, key string }{
 		{"without key", ""},
 		{"with key", "test-key"},
@@ -30,7 +34,7 @@ func TestAwesomeAPIGetRate(t *testing.T) {
 			defer srv.Close()
 
 			client := NewAwesomeAPIClient(srv.URL+"/", time.Second, tc.key)
-			got, err := client.GetRate(t.Context(), pair)
+			got, err := client.GetRate(t.Context(), eurMXN)
 			if err != nil || domain.FormatPrice(got) != "21.4740" {
 				t.Fatalf("midpoint = %v, err = %v", got, err)
 			}
@@ -69,8 +73,9 @@ func TestAwesomeAPIMidpoint(t *testing.T) {
 	}
 }
 
-func TestAwesomeAPIErrors(t *testing.T) {
-	pair := domain.CurrencyPair{Base: "EUR", Quote: "MXN"}
+func TestAwesomeAPIResponses(t *testing.T) {
+	const quote = `{"EURMXN":{"code":"EUR","codein":"MXN","bid":"1","ask":"2"}}`
+	atLimit := quote + strings.Repeat(" ", maxAwesomeResponseBytes-len(quote))
 	for _, tc := range []struct {
 		name      string
 		status    int
@@ -87,6 +92,8 @@ func TestAwesomeAPIErrors(t *testing.T) {
 		{"wrong base", 200, `{"EURMXN":{"code":"USD","codein":"MXN","bid":"1","ask":"2"}}`, false},
 		{"wrong quote", 200, `{"EURMXN":{"code":"EUR","codein":"USD","bid":"1","ask":"2"}}`, false},
 		{"duplicate bid", 200, `{"EURMXN":{"code":"EUR","codein":"MXN","bid":"1","bid":"2","ask":"2"}}`, false},
+		{"one byte over", 200, atLimit + " ", false},
+		{"at limit", 200, atLimit, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -94,37 +101,12 @@ func TestAwesomeAPIErrors(t *testing.T) {
 				_, _ = w.Write([]byte(tc.body))
 			}))
 			defer srv.Close()
-			_, err := NewAwesomeAPIClient(srv.URL, time.Second, "").GetRate(t.Context(), pair)
-			if err == nil || IsTemporary(err) != tc.temporary {
-				t.Fatalf("err = %v, want temporary = %v", err, tc.temporary)
-			}
-		})
-	}
-}
-
-func TestAwesomeAPIResponseSizeLimit(t *testing.T) {
-	const quote = `{"EURMXN":{"code":"EUR","codein":"MXN","bid":"1","ask":"2"}}`
-	atLimit := quote + strings.Repeat(" ", maxAwesomeResponseBytes-len(quote))
-	for _, tc := range []struct {
-		name, body string
-		wantError  bool
-	}{
-		{"at limit", atLimit, false},
-		{"one byte over", atLimit + " ", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = w.Write([]byte(tc.body))
-			}))
-			defer srv.Close()
-			client := NewAwesomeAPIClient(srv.URL, time.Second, "")
-			_, err := client.GetRate(t.Context(), domain.CurrencyPair{Base: "EUR", Quote: "MXN"})
-			if tc.wantError {
-				if err == nil || IsTemporary(err) {
-					t.Fatalf("expected permanent size error, got %v", err)
-				}
-			} else if err != nil {
-				t.Fatal(err)
+			_, err := NewAwesomeAPIClient(srv.URL, time.Second, "").GetRate(t.Context(), eurMXN)
+			if tc.body == atLimit {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+				require.Equal(t, tc.temporary, IsTemporary(err))
 			}
 		})
 	}
@@ -140,7 +122,7 @@ func TestAwesomeAPIRedirect(t *testing.T) {
 	}))
 	defer srv.Close()
 	client := NewAwesomeAPIClient(srv.URL, time.Second, "test-key")
-	_, err := client.GetRate(t.Context(), domain.CurrencyPair{Base: "EUR", Quote: "MXN"})
+	_, err := client.GetRate(t.Context(), eurMXN)
 	if err == nil || IsTemporary(err) || strings.Contains(err.Error(), "test-key") {
 		t.Fatal("expected permanent redirect error without credentials")
 	}
@@ -157,7 +139,7 @@ func TestAwesomeAPIInterruptedResponse(t *testing.T) {
 			}
 		}))
 		client := NewAwesomeAPIClient(srv.URL, 250*time.Millisecond, "")
-		_, err := client.GetRate(context.Background(), domain.CurrencyPair{Base: "EUR", Quote: "MXN"})
+		_, err := client.GetRate(context.Background(), eurMXN)
 		srv.Close()
 		if !IsTemporary(err) {
 			t.Fatalf("stall=%v: expected temporary error, got %v", stall, err)

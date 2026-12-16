@@ -48,13 +48,7 @@ func NewPool(store JobStore, rateProvider provider.RateProvider, logger *slog.Lo
 		logger = slog.Default()
 	}
 
-	return &Pool{
-		store:    store,
-		provider: rateProvider,
-		logger:   logger,
-		cfg:      cfg,
-		notifyCh: make(chan struct{}, cfg.Count),
-	}
+	return &Pool{store: store, provider: rateProvider, logger: logger, cfg: cfg, notifyCh: make(chan struct{}, cfg.Count)}
 }
 
 // Notify never blocks. A full channel already has enough wakeups for every worker.
@@ -67,12 +61,8 @@ func (p *Pool) Notify() {
 
 // Start returns immediately. Cancel ctx and call Wait before closing the pool.
 func (p *Pool) Start(ctx context.Context) {
-	p.logger.Info("starting background worker pool",
-		slog.Int("worker_count", p.cfg.Count),
-		slog.Duration("poll_interval", p.cfg.PollInterval),
-		slog.Duration("lease_duration", p.cfg.LeaseDuration),
-		slog.Int("max_attempts", p.cfg.MaxAttempts),
-	)
+	p.logger.Info("starting background worker pool", "worker_count", p.cfg.Count,
+		"poll_interval", p.cfg.PollInterval, "lease_duration", p.cfg.LeaseDuration, "max_attempts", p.cfg.MaxAttempts)
 
 	for i := range p.cfg.Count {
 		p.wg.Go(func() { p.runWorker(ctx, i+1) })
@@ -87,12 +77,21 @@ func (p *Pool) runWorker(ctx context.Context, workerID int) {
 	ticker := time.NewTicker(p.cfg.PollInterval)
 	defer ticker.Stop()
 
-	for {
-		p.drain(ctx, workerID)
-
+	log := p.logger.With("worker_id", workerID)
+	defer log.Info("worker stopping")
+	for ctx.Err() == nil {
+		claimCtx, cancel := context.WithTimeout(ctx, claimTimeout)
+		job, err := p.store.ClaimNext(claimCtx, p.cfg.LeaseDuration)
+		cancel()
+		if err == nil && job != nil {
+			p.processJob(ctx, workerID, *job)
+			continue
+		}
+		if err != nil && ctx.Err() == nil {
+			log.Error("failed to claim next job", "error", err)
+		}
 		select {
 		case <-ctx.Done():
-			p.logger.Info("worker stopping", slog.Int("worker_id", workerID))
 			return
 		case <-p.notifyCh:
 		case <-ticker.C:
@@ -100,35 +99,9 @@ func (p *Pool) runWorker(ctx context.Context, workerID int) {
 	}
 }
 
-func (p *Pool) drain(ctx context.Context, workerID int) {
-	for ctx.Err() == nil {
-		claimCtx, cancel := context.WithTimeout(ctx, claimTimeout)
-		job, err := p.store.ClaimNext(claimCtx, p.cfg.LeaseDuration)
-		cancel()
-		if err != nil {
-			if ctx.Err() == nil {
-				p.logger.Error("failed to claim next job",
-					slog.Int("worker_id", workerID),
-					slog.Any("error", err),
-				)
-			}
-			return
-		}
-		if job == nil {
-			return
-		}
-
-		p.processJob(ctx, workerID, *job)
-	}
-}
-
 func (p *Pool) processJob(ctx context.Context, workerID int, job domain.ClaimedJob) {
-	log := p.logger.With(
-		slog.Int("worker_id", workerID),
-		slog.String("update_id", job.ID.String()),
-		slog.String("currency_pair", job.CurrencyPair.String()),
-		slog.Int("attempt", job.Attempts),
-	)
+	log := p.logger.With("worker_id", workerID, "update_id", job.ID.String(),
+		"currency_pair", job.CurrencyPair.String(), "attempt", job.Attempts)
 
 	// If the last attempt expired, mark the job failed without calling the provider again.
 	var rate decimal.Decimal
