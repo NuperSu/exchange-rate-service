@@ -14,6 +14,8 @@ import (
 	"exchange-rate-service/internal/provider"
 )
 
+const claimTimeout = 5 * time.Second
+
 // PersistShutdownTimeout limits the time a worker has to save a result or schedule a retry.
 const PersistShutdownTimeout = 5 * time.Second
 
@@ -100,7 +102,9 @@ func (p *Pool) runWorker(ctx context.Context, workerID int) {
 
 func (p *Pool) drain(ctx context.Context, workerID int) {
 	for ctx.Err() == nil {
-		job, err := p.store.ClaimNext(ctx, p.cfg.LeaseDuration)
+		claimCtx, cancel := context.WithTimeout(ctx, claimTimeout)
+		job, err := p.store.ClaimNext(claimCtx, p.cfg.LeaseDuration)
+		cancel()
 		if err != nil {
 			if ctx.Err() == nil {
 				p.logger.Error("failed to claim next job",

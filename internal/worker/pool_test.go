@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/uuid"
@@ -157,6 +158,45 @@ func TestPoolCompletesJobOnNotify(t *testing.T) {
 	if !gotRate.Equal(wantRate) {
 		t.Errorf("completed rate = %s, want %s", gotRate, wantRate)
 	}
+}
+
+type blockedFirstClaim struct {
+	*memJobStore
+	blocked bool
+}
+
+func (s *blockedFirstClaim) ClaimNext(ctx context.Context, lease time.Duration) (*domain.ClaimedJob, error) {
+	if !s.blocked {
+		s.blocked = true
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return s.memJobStore.ClaimNext(ctx, lease)
+}
+
+func TestPoolRecoversAfterClaimTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		job := domain.ClaimedJob{ID: uuid.New(), CurrencyPair: domain.CurrencyPair{Base: "EUR", Quote: "USD"}}
+		store := &blockedFirstClaim{memJobStore: newMemJobStore(job)}
+		cfg := testConfig()
+		cfg.PollInterval = 6 * time.Second
+		prov := &stubProvider{fn: func(ctx context.Context, _ domain.CurrencyPair) (decimal.Decimal, error) {
+			if err := ctx.Err(); err != nil {
+				t.Errorf("claim cancellation reached the provider: %v", err)
+			}
+			return decimal.NewFromInt(1), nil
+		}}
+		startTestPool(t, NewPool(store, prov, discardLogger(), cfg))
+
+		select {
+		case id := <-store.completeDone:
+			if id != job.ID {
+				t.Fatalf("completed %s, want %s", id, job.ID)
+			}
+		case <-time.After(7 * time.Second):
+			t.Fatal("worker did not recover on the first poll after a blocked claim")
+		}
+	})
 }
 
 func TestPoolProcessesJobWithoutNotification(t *testing.T) {
