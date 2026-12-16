@@ -9,8 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"exchange-rate-service/internal/config"
 	"exchange-rate-service/internal/service"
 	httptransport "exchange-rate-service/internal/transport/http"
@@ -63,7 +61,7 @@ func TestIntegrationBlockedEnqueue(t *testing.T) {
 				status <- res.StatusCode
 			}()
 
-			waitForBlockedQuery(t, ctx, lock)
+			waitForBlockedQueries(t, ctx, lock, 1)
 			if tc.shutdown {
 				stop()
 				select {
@@ -107,22 +105,5 @@ func TestIntegrationBlockedEnqueue(t *testing.T) {
 				t.Fatalf("updates after cancellation = %d, err = %v", count, err)
 			}
 		})
-	}
-}
-
-func waitForBlockedQuery(t *testing.T, ctx context.Context, lock pgx.Tx) {
-	t.Helper()
-	for {
-		var blocked bool
-		err := lock.QueryRow(ctx, `SELECT EXISTS (
-			SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
-		)`).Scan(&blocked)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if blocked {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
 	}
 }

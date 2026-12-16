@@ -89,7 +89,7 @@ func TestIntegrationLeaseStartsAfterLockWait(t *testing.T) {
 		_, err := repo.ClaimNext(ctx, lease)
 		done <- err
 	}()
-	waitForBlockedQuery(t, ctx, lock)
+	waitForBlockedQueries(t, ctx, lock, 1)
 	var beforeRelease time.Time
 	if err := lock.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&beforeRelease); err != nil {
 		t.Fatal(err)
@@ -152,7 +152,7 @@ func TestIntegrationRetryDelayStartsAfterLockWait(t *testing.T) {
 	const delay = time.Minute
 	done := make(chan error, 1)
 	go func() { done <- repo.ScheduleRetry(ctx, job.ID, job.Attempts, delay, "temporary") }()
-	waitForBlockedQuery(t, ctx, lock)
+	waitForBlockedQueries(t, ctx, lock, 1)
 	var beforeRelease time.Time
 	if err := lock.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&beforeRelease); err != nil {
 		t.Fatal(err)
