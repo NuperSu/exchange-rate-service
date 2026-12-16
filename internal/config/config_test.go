@@ -122,6 +122,14 @@ func TestValidateErrors(t *testing.T) {
 			env:  map[string]string{"WORKER_COUNT": "0"},
 		},
 		{
+			name: "zero worker max attempts",
+			env:  map[string]string{"WORKER_MAX_ATTEMPTS": "0"},
+		},
+		{
+			name: "zero worker retry base delay",
+			env:  map[string]string{"WORKER_RETRY_BASE_DELAY": "0s"},
+		},
+		{
 			name: "single currency",
 			env:  map[string]string{"SUPPORTED_CURRENCIES": "USD"},
 		},

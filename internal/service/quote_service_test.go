@@ -58,7 +58,8 @@ func TestRequestUpdateSuccessAndNotify(t *testing.T) {
 	notifier := &fakeNotifier{}
 	svc := NewQuoteService(store, []string{"USD", "EUR", "MXN"}, notifier)
 
-	got, err := svc.RequestUpdate(context.Background(), "eur/mxn", "  idem-123  ")
+	wantKey := strings.Repeat("é", 64) // 128 bytes after trimming.
+	got, err := svc.RequestUpdate(t.Context(), "eur/mxn", "  "+wantKey+"  ")
 	if err != nil {
 		t.Fatalf("RequestUpdate() unexpected error: %v", err)
 	}
@@ -68,8 +69,8 @@ func TestRequestUpdateSuccessAndNotify(t *testing.T) {
 	if gotPair.String() != "EUR/MXN" {
 		t.Errorf("pair = %q, want EUR/MXN", gotPair.String())
 	}
-	if gotKey != "idem-123" {
-		t.Errorf("key = %q, want idem-123", gotKey)
+	if gotKey != wantKey {
+		t.Errorf("key = %q, want %q", gotKey, wantKey)
 	}
 	if notifier.count != 1 {
 		t.Errorf("notifier.count = %d, want 1", notifier.count)
@@ -94,6 +95,25 @@ func TestRequestUpdateDoesNotNotifyOnReplayOrDedup(t *testing.T) {
 	}
 	if notifier.count != 0 {
 		t.Errorf("notifier.count = %d, want 0 when reusing existing job", notifier.count)
+	}
+}
+
+func TestRequestUpdateEnqueueErrorDoesNotNotify(t *testing.T) {
+	wantErr := errors.New("enqueue failed")
+	store := &fakeQuoteStore{
+		enqueueFn: func(context.Context, domain.CurrencyPair, string) (domain.QuoteUpdate, bool, error) {
+			return domain.QuoteUpdate{}, false, wantErr
+		},
+	}
+	notifier := &fakeNotifier{}
+	svc := NewQuoteService(store, []string{"USD", "EUR", "MXN"}, notifier)
+
+	_, err := svc.RequestUpdate(context.Background(), "EUR/MXN", "idem-1")
+	if !errors.Is(err, wantErr) {
+		t.Errorf("RequestUpdate() error = %v, want %v", err, wantErr)
+	}
+	if notifier.count != 0 {
+		t.Errorf("notifier.count = %d, want 0", notifier.count)
 	}
 }
 

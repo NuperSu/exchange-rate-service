@@ -14,7 +14,8 @@ func TestFormatPrice(t *testing.T) {
 		{input: "21.4500", want: "21.4500"},
 		{input: "0.00005441700", want: "0.00005441700"},
 		{input: "100", want: "100"},
-		{input: "1.2300", want: "1.2300"},
+		{input: "1e3", want: "1000"},
+		{input: "0.0000", want: "0.0000"},
 		{input: "1e-8", want: "0.00000001"},
 	}
 

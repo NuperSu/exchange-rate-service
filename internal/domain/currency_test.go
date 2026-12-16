@@ -20,6 +20,11 @@ func TestParseSupportedPair(t *testing.T) {
 			want:  CurrencyPair{Base: "EUR", Quote: "MXN"},
 		},
 		{
+			name:    "same currency after normalization",
+			input:   "eur/EUR",
+			wantErr: ErrInvalidCurrencyPair,
+		},
+		{
 			name:  "valid lowercase with spaces",
 			input: " usd / mxn ",
 			want:  CurrencyPair{Base: "USD", Quote: "MXN"},
@@ -32,6 +37,16 @@ func TestParseSupportedPair(t *testing.T) {
 		{
 			name:    "missing slash",
 			input:   "EURMXN",
+			wantErr: ErrInvalidCurrencyPair,
+		},
+		{
+			name:    "empty quote",
+			input:   "EUR/",
+			wantErr: ErrInvalidCurrencyPair,
+		},
+		{
+			name:    "empty base",
+			input:   "/MXN",
 			wantErr: ErrInvalidCurrencyPair,
 		},
 		{
