@@ -159,7 +159,7 @@ paths:
                     id: 0195a1b2-7c8d-7000-8000-000000000001
                     currency_pair: EUR/MXN
                     status: completed
-                    price: '21.4740'
+                    price: '21.356825'
                     updated_at: '2026-12-12T00:00:01.123456Z'
                     created_at: '2026-12-12T00:00:00Z'
                 failed:
@@ -229,7 +229,7 @@ paths:
               example:
                 id: 0195a1b2-7c8d-7000-8000-000000000001
                 currency_pair: EUR/MXN
-                price: '21.4740'
+                price: '21.356825'
                 updated_at: '2026-12-12T00:00:01.123456Z'
         '400':
           description: Missing, repeated, malformed, or unsupported currency pair
@@ -367,7 +367,7 @@ components:
     Price:
       type: string
       description: Exact midpoint of the bid and ask in quote currency per unit of base currency. The number of decimal places varies.
-      example: '21.4740'
+      example: '21.356825'
 
     FetchedAt:
       type: string
