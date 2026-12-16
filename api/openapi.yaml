@@ -1,4 +1,4 @@
-openapi: 3.0.3
+openapi: 3.2.1
 info:
   title: Exchange Rate Service API
   version: 1.0.0
@@ -39,7 +39,7 @@ paths:
             After trimming, the limit is 128 bytes and control characters are invalid.
           schema:
             type: string
-            example: 550e8400-e29b-41d4-a716-446655440000
+            examples: [550e8400-e29b-41d4-a716-446655440000]
       requestBody:
         required: true
         content:
@@ -55,7 +55,7 @@ paths:
               required: true
               schema:
                 type: string
-                example: /api/v1/quotes/updates/0195a1b2-7c8d-7000-8000-000000000001
+                examples: [/api/v1/quotes/updates/0195a1b2-7c8d-7000-8000-000000000001]
             X-Request-ID:
               $ref: '#/components/headers/RequestID'
           content:
@@ -141,7 +141,7 @@ paths:
             format: uuid
             minLength: 36
             maxLength: 36
-            example: 0195a1b2-7c8d-7000-8000-000000000001
+            examples: [0195a1b2-7c8d-7000-8000-000000000001]
       responses:
         '200':
           description: Current status and any result or error.
@@ -280,7 +280,7 @@ paths:
                 properties:
                   status:
                     type: string
-                    example: ok
+                    examples: [ok]
 
   /readyz:
     get:
@@ -300,7 +300,7 @@ paths:
                 properties:
                   status:
                     type: string
-                    example: ready
+                    examples: [ready]
         '503':
           description: The database check failed or timed out.
           headers:
@@ -356,24 +356,24 @@ components:
         Use two different supported currencies in BASE/QUOTE order. Each code must contain
         three ASCII letters. The service trims whitespace around each code and converts it to
         uppercase. The default currencies are USD, EUR and MXN.
-      example: EUR/MXN
+      examples: [EUR/MXN]
 
     CurrencyPair:
       type: string
       description: Normalized currency pair in BASE/QUOTE order.
       pattern: '^[A-Z]{3}/[A-Z]{3}$'
-      example: EUR/MXN
+      examples: [EUR/MXN]
 
     Price:
       type: string
       description: Exact midpoint of the bid and ask in quote currency per unit of base currency. The number of decimal places varies.
-      example: '21.356825'
+      examples: ['21.356825']
 
     FetchedAt:
       type: string
       format: date-time
       description: UTC time when PostgreSQL recorded the successful update, including fractional seconds when available.
-      example: '2026-12-12T00:00:01.123456Z'
+      examples: ['2026-12-12T00:00:01.123456Z']
 
     CreateQuoteUpdateRequest:
       type: object
@@ -397,25 +397,25 @@ components:
         id:
           type: string
           format: uuid
-          example: 0195a1b2-7c8d-7000-8000-000000000001
+          examples: [0195a1b2-7c8d-7000-8000-000000000001]
         currency_pair:
           $ref: '#/components/schemas/CurrencyPair'
         status:
           type: string
           enum: [pending, processing, completed, failed]
-          example: completed
+          examples: [completed]
         price:
           $ref: '#/components/schemas/Price'
         updated_at:
           $ref: '#/components/schemas/FetchedAt'
         error:
           type: string
-          example: quote update failed
+          examples: [quote update failed]
         created_at:
           description: UTC time when the service created the update.
           type: string
           format: date-time
-          example: '2026-12-12T00:00:00Z'
+          examples: ['2026-12-12T00:00:00Z']
 
     LatestQuoteResponse:
       type: object
@@ -428,7 +428,7 @@ components:
         id:
           type: string
           format: uuid
-          example: 0195a1b2-7c8d-7000-8000-000000000001
+          examples: [0195a1b2-7c8d-7000-8000-000000000001]
         currency_pair:
           $ref: '#/components/schemas/CurrencyPair'
         price:

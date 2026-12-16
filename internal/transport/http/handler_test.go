@@ -168,7 +168,7 @@ func TestRequestErrors(t *testing.T) {
 
 func TestHealthAndDocsEndpoints(t *testing.T) {
 	h := NewRouter(nil, &stubService{}, testLogger())
-	for path, content := range map[string]string{"/healthz": "ok", "/readyz": "ready", "/openapi.yaml": "openapi: 3.0.3", "/docs": "SwaggerUIBundle"} {
+	for path, content := range map[string]string{"/healthz": "ok", "/readyz": "ready", "/openapi.yaml": "openapi: 3.2.1", "/docs": "SwaggerUIBundle"} {
 		require.Contains(t, serve(t, h, httptest.NewRequest("GET", path, nil), 200).Body.String(), content)
 	}
 }

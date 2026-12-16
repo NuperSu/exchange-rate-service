@@ -26,7 +26,7 @@ Try the API in [Swagger UI](http://localhost:8080/docs) (loads assets from unpkg
 | `GET` | `/healthz` | Process liveness probe | `200 OK` |
 | `GET` | `/readyz` | PostgreSQL readiness probe | `200 OK` / `503` |
 | `GET` | `/docs` | Swagger UI | `200 OK` |
-| `GET` | `/openapi.yaml` | OpenAPI 3.0.3 specification | `200 OK` |
+| `GET` | `/openapi.yaml` | OpenAPI 3.2.1 specification | `200 OK` |
 
 Use two distinct three-letter ASCII currency codes. The default currencies are USD, EUR and MXN. `EUR/MXN` gives the price of one euro in Mexican pesos. See [`api/openapi.yaml`](api/openapi.yaml) for strict request validation rules, error codes and full schemas.
 
@@ -113,7 +113,7 @@ internal/repository/postgres/ pgx pool, Goose advisory-locked migrations, SQL qu
 internal/domain/              core types, currency parsing, sentinel errors, price formatting
 internal/config/              environment loading and cross-field timeout validation
 migrations/                   embedded Goose SQL schema
-api/                          embedded OpenAPI 3.0.3 spec and Swagger UI HTML
+api/                          embedded OpenAPI 3.2.1 spec and Swagger UI HTML
 ```
 
 ## Design decisions and tradeoffs
