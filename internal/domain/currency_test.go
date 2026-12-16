@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-func TestCurrencyValidatorParse(t *testing.T) {
-	v := NewCurrencyValidator([]string{"USD", "EUR", "MXN"})
+func TestParseSupportedPair(t *testing.T) {
+	supported := []string{"USD", "EUR", "MXN"}
 
 	tests := []struct {
 		name    string
@@ -68,18 +68,18 @@ func TestCurrencyValidatorParse(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := v.Parse(tc.input)
+			got, err := ParseSupportedPair(tc.input, supported)
 			if tc.wantErr != nil {
 				if !errors.Is(err, tc.wantErr) {
-					t.Fatalf("Parse(%q) error = %v, want %v", tc.input, err, tc.wantErr)
+					t.Fatalf("ParseSupportedPair(%q) error = %v, want %v", tc.input, err, tc.wantErr)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("Parse(%q) unexpected error: %v", tc.input, err)
+				t.Fatalf("ParseSupportedPair(%q) unexpected error: %v", tc.input, err)
 			}
 			if got != tc.want {
-				t.Errorf("Parse(%q) = %+v, want %+v", tc.input, got, tc.want)
+				t.Errorf("ParseSupportedPair(%q) = %+v, want %+v", tc.input, got, tc.want)
 			}
 		})
 	}

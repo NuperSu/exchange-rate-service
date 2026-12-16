@@ -9,7 +9,6 @@ import (
 	"syscall"
 
 	"exchange-rate-service/internal/config"
-	"exchange-rate-service/internal/domain"
 	"exchange-rate-service/internal/provider"
 	"exchange-rate-service/internal/repository/postgres"
 	"exchange-rate-service/internal/service"
@@ -51,7 +50,6 @@ func run() error {
 	}
 
 	repo := postgres.NewQuoteRepository(dbPool)
-	validator := domain.NewCurrencyValidator(cfg.SupportedCurrencies)
 	rateProvider := provider.NewAwesomeAPIClient(cfg.AwesomeAPIBaseURL, cfg.AwesomeAPITimeout, cfg.AwesomeAPIKey)
 
 	workerPool := worker.NewPool(repo, rateProvider, logger, worker.Config{
@@ -62,7 +60,7 @@ func run() error {
 		RetryBaseDelay: cfg.WorkerRetryBaseDelay,
 	})
 
-	quoteSvc := service.NewQuoteService(repo, validator, workerPool)
+	quoteSvc := service.NewQuoteService(repo, cfg.SupportedCurrencies, workerPool)
 	handler := httptransport.NewHandler(quoteSvc, repo, logger)
 	router := httptransport.NewRouter(handler)
 
@@ -72,7 +70,7 @@ func run() error {
 	}
 	logger.Info("HTTP server listening",
 		slog.String("addr", listener.Addr().String()),
-		slog.Any("supported_currencies", validator.Supported()),
+		slog.Any("supported_currencies", cfg.SupportedCurrencies),
 	)
 
 	// Workers stop fetching on the shutdown signal while active HTTP requests finish.

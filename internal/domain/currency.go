@@ -2,6 +2,7 @@ package domain
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -16,21 +17,12 @@ func (p CurrencyPair) String() string {
 	return p.Base + "/" + p.Quote
 }
 
-type CurrencyValidator struct {
-	supported []string
-}
+var currencyCode = regexp.MustCompile(`^[A-Za-z]{3}$`)
 
-func NormalizeCurrencyCode(raw string) (string, bool) {
+func normalizeCurrencyCode(raw string) (string, bool) {
 	code := strings.TrimSpace(raw)
-	if len(code) != 3 {
+	if !currencyCode.MatchString(code) {
 		return "", false
-	}
-	for i := range len(code) {
-		c := code[i]
-		asciiLetter := 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z'
-		if !asciiLetter {
-			return "", false
-		}
 	}
 	return strings.ToUpper(code), true
 }
@@ -39,7 +31,7 @@ func NormalizeCurrencyCode(raw string) (string, bool) {
 func NormalizeCurrencies(raw []string) ([]string, error) {
 	normalized := make([]string, len(raw))
 	for i, item := range raw {
-		code, ok := NormalizeCurrencyCode(item)
+		code, ok := normalizeCurrencyCode(item)
 		if !ok {
 			return nil, fmt.Errorf("invalid currency code %q: must be 3 ASCII letters", item)
 		}
@@ -49,15 +41,6 @@ func NormalizeCurrencies(raw []string) ([]string, error) {
 	return slices.Compact(normalized), nil
 }
 
-// NewCurrencyValidator takes the normalized allowlist from NormalizeCurrencies.
-func NewCurrencyValidator(currencies []string) *CurrencyValidator {
-	return &CurrencyValidator{supported: slices.Clone(currencies)}
-}
-
-func (v *CurrencyValidator) Supported() []string {
-	return slices.Clone(v.supported)
-}
-
 // ParseCurrencyPair can read stored pairs even if the allowlist has changed.
 func ParseCurrencyPair(raw string) (CurrencyPair, error) {
 	rawBase, rawQuote, ok := strings.Cut(raw, "/")
@@ -65,8 +48,8 @@ func ParseCurrencyPair(raw string) (CurrencyPair, error) {
 		return CurrencyPair{}, fmt.Errorf("%w: expected BASE/QUOTE format (e.g., EUR/MXN)", ErrInvalidCurrencyPair)
 	}
 
-	base, baseOK := NormalizeCurrencyCode(rawBase)
-	quote, quoteOK := NormalizeCurrencyCode(rawQuote)
+	base, baseOK := normalizeCurrencyCode(rawBase)
+	quote, quoteOK := normalizeCurrencyCode(rawQuote)
 	if !baseOK || !quoteOK {
 		return CurrencyPair{}, fmt.Errorf("%w: currency codes must be 3 ASCII letters", ErrInvalidCurrencyPair)
 	}
@@ -77,15 +60,16 @@ func ParseCurrencyPair(raw string) (CurrencyPair, error) {
 	return CurrencyPair{Base: base, Quote: quote}, nil
 }
 
-func (v *CurrencyValidator) Parse(raw string) (CurrencyPair, error) {
+// ParseSupportedPair checks a request against the normalized currency allowlist.
+func ParseSupportedPair(raw string, supported []string) (CurrencyPair, error) {
 	pair, err := ParseCurrencyPair(raw)
 	if err != nil {
 		return CurrencyPair{}, err
 	}
 
 	for _, code := range []string{pair.Base, pair.Quote} {
-		if !slices.Contains(v.supported, code) {
-			return CurrencyPair{}, fmt.Errorf("%w: %s is not supported (allowed: %s)", ErrUnsupportedCurrency, code, strings.Join(v.supported, ", "))
+		if !slices.Contains(supported, code) {
+			return CurrencyPair{}, fmt.Errorf("%w: %s is not supported (allowed: %s)", ErrUnsupportedCurrency, code, strings.Join(supported, ", "))
 		}
 	}
 	return pair, nil

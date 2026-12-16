@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -26,24 +27,24 @@ type JobNotifier interface {
 
 type QuoteService struct {
 	store     QuoteStore
-	validator *domain.CurrencyValidator
+	supported []string
 	notifier  JobNotifier
 }
 
 func NewQuoteService(
 	store QuoteStore,
-	validator *domain.CurrencyValidator,
+	supported []string,
 	notifier JobNotifier,
 ) *QuoteService {
 	return &QuoteService{
 		store:     store,
-		validator: validator,
+		supported: slices.Clone(supported),
 		notifier:  notifier,
 	}
 }
 
 func (s *QuoteService) RequestUpdate(ctx context.Context, rawPair, rawIdempotencyKey string) (domain.QuoteUpdate, error) {
-	pair, err := s.validator.Parse(rawPair)
+	pair, err := domain.ParseSupportedPair(rawPair, s.supported)
 	if err != nil {
 		return domain.QuoteUpdate{}, err
 	}
@@ -70,7 +71,7 @@ func (s *QuoteService) GetUpdateByID(ctx context.Context, id uuid.UUID) (domain.
 }
 
 func (s *QuoteService) GetLatestQuote(ctx context.Context, rawPair string) (domain.LatestQuote, error) {
-	pair, err := s.validator.Parse(rawPair)
+	pair, err := domain.ParseSupportedPair(rawPair, s.supported)
 	if err != nil {
 		return domain.LatestQuote{}, err
 	}

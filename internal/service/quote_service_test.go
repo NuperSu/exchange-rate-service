@@ -56,7 +56,7 @@ func TestRequestUpdateSuccessAndNotify(t *testing.T) {
 		},
 	}
 	notifier := &fakeNotifier{}
-	svc := NewQuoteService(store, domain.NewCurrencyValidator([]string{"USD", "EUR", "MXN"}), notifier)
+	svc := NewQuoteService(store, []string{"USD", "EUR", "MXN"}, notifier)
 
 	got, err := svc.RequestUpdate(context.Background(), "eur/mxn", "  idem-123  ")
 	if err != nil {
@@ -87,7 +87,7 @@ func TestRequestUpdateDoesNotNotifyOnReplayOrDedup(t *testing.T) {
 		},
 	}
 	notifier := &fakeNotifier{}
-	svc := NewQuoteService(store, domain.NewCurrencyValidator([]string{"USD", "EUR", "MXN"}), notifier)
+	svc := NewQuoteService(store, []string{"USD", "EUR", "MXN"}, notifier)
 
 	if _, err := svc.RequestUpdate(context.Background(), "EUR/MXN", "idem-1"); err != nil {
 		t.Fatalf("RequestUpdate() unexpected error: %v", err)
@@ -98,7 +98,7 @@ func TestRequestUpdateDoesNotNotifyOnReplayOrDedup(t *testing.T) {
 }
 
 func TestRequestUpdateValidationErrors(t *testing.T) {
-	svc := NewQuoteService(&fakeQuoteStore{}, domain.NewCurrencyValidator([]string{"USD", "EUR", "MXN"}), nil)
+	svc := NewQuoteService(&fakeQuoteStore{}, []string{"USD", "EUR", "MXN"}, nil)
 
 	if _, err := svc.RequestUpdate(context.Background(), "GBP/MXN", ""); !errors.Is(err, domain.ErrUnsupportedCurrency) {
 		t.Errorf("expected ErrUnsupportedCurrency, got %v", err)
@@ -133,7 +133,7 @@ func TestGetLatestQuoteNormalizesPair(t *testing.T) {
 			}, nil
 		},
 	}
-	svc := NewQuoteService(store, domain.NewCurrencyValidator([]string{"USD", "EUR", "MXN"}), nil)
+	svc := NewQuoteService(store, []string{"USD", "EUR", "MXN"}, nil)
 
 	got, err := svc.GetLatestQuote(context.Background(), " usd/mxn ")
 	if err != nil {

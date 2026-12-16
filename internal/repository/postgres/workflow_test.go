@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"exchange-rate-service/internal/domain"
 	"exchange-rate-service/internal/provider"
 	"exchange-rate-service/internal/service"
 	httptransport "exchange-rate-service/internal/transport/http"
@@ -40,7 +39,7 @@ func TestIntegrationHTTPWorkerRestart(t *testing.T) {
 	}
 	first, stop := start()
 	defer stop()
-	svc := service.NewQuoteService(repo, domain.NewCurrencyValidator([]string{"IDR", "USD"}), first)
+	svc := service.NewQuoteService(repo, []string{"IDR", "USD"}, first)
 	router := httptransport.NewRouter(httptransport.NewHandler(svc, repo, nil))
 	request := func(method, path, body string, status int) map[string]string {
 		t.Helper()

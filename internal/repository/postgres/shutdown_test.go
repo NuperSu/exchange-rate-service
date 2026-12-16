@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"exchange-rate-service/internal/config"
-	"exchange-rate-service/internal/domain"
 	"exchange-rate-service/internal/service"
 	httptransport "exchange-rate-service/internal/transport/http"
 )
@@ -43,7 +42,7 @@ func TestIntegrationBlockedEnqueue(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			svc := service.NewQuoteService(repo, domain.NewCurrencyValidator([]string{"EUR", "MXN"}), nil)
+			svc := service.NewQuoteService(repo, []string{"EUR", "MXN"}, nil)
 			router := httptransport.NewRouter(httptransport.NewHandler(svc, repo, nil))
 			cfg := config.Config{HTTPRequestTimeout: tc.requestTimeout, ShutdownTimeout: 100 * time.Millisecond}
 			serverCtx, stop := context.WithCancel(ctx)
