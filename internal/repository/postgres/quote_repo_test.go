@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -267,4 +268,27 @@ func TestIntegrationQuoteConstraints(t *testing.T) {
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.ConstraintName != "valid_key_length" {
 		t.Fatalf("expected byte limit for multibyte key, got %v", err)
 	}
+}
+
+func TestIntegrationOperationErrors(t *testing.T) {
+	repo, _ := setupTestRepo(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	check := func(op string, err error) {
+		t.Helper()
+		require.ErrorIs(t, err, context.Canceled)
+		require.True(t, strings.HasPrefix(err.Error(), op+": "), "%s: %v", op, err)
+	}
+	id := uuid.New()
+	_, _, err := repo.EnqueueUpdate(ctx, eurUSD, "key")
+	check("lookup idempotency key", err)
+	_, _, err = repo.EnqueueUpdate(ctx, eurUSD, "")
+	check("enqueue quote update", err)
+	_, err = repo.GetUpdateByID(ctx, id)
+	check("get quote update by id", err)
+	check("complete update", repo.CompleteUpdate(ctx, id, 1, decimal.NewFromInt(1)))
+	check("schedule retry", repo.ScheduleRetry(ctx, id, 1, time.Second, "temporary"))
+	check("fail update", repo.FailUpdate(ctx, id, 1, "failed"))
+	_, err = repo.GetUpdateByID(t.Context(), id)
+	require.ErrorIs(t, err, domain.ErrNotFound)
 }

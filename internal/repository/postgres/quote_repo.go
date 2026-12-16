@@ -33,8 +33,11 @@ func (r *QuoteRepository) EnqueueUpdate(ctx context.Context, pair domain.Currenc
 
 	const lookup = selectUpdate + `WHERE id = (SELECT update_id FROM idempotency_keys WHERE key = $1)`
 	existing, err := scanQuoteUpdate(r.pool.QueryRow(ctx, lookup, key))
-	if !errors.Is(err, domain.ErrNotFound) {
-		return replay(existing, pair, err)
+	if err == nil {
+		return replay(existing, pair, nil)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return domain.QuoteUpdate{}, false, fmt.Errorf("lookup idempotency key: %w", err)
 	}
 
 	// Bind the key in the same transaction as the provisional job.
@@ -74,7 +77,14 @@ func replay(u domain.QuoteUpdate, pair domain.CurrencyPair, err error) (domain.Q
 }
 
 func (r *QuoteRepository) GetUpdateByID(ctx context.Context, id uuid.UUID) (domain.QuoteUpdate, error) {
-	return scanQuoteUpdate(r.pool.QueryRow(ctx, selectUpdate+"WHERE id = $1", id))
+	u, err := scanQuoteUpdate(r.pool.QueryRow(ctx, selectUpdate+"WHERE id = $1", id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.QuoteUpdate{}, domain.ErrNotFound
+	}
+	if err != nil {
+		return domain.QuoteUpdate{}, fmt.Errorf("get quote update by id: %w", err)
+	}
+	return u, nil
 }
 
 func (r *QuoteRepository) GetLatestByPair(ctx context.Context, pair domain.CurrencyPair) (domain.LatestQuote, error) {
@@ -139,29 +149,29 @@ func (r *QuoteRepository) ClaimNext(ctx context.Context, leaseDuration time.Dura
 const leaseGuard = " WHERE id = $1 AND status = 'processing' AND attempts = $2"
 
 func (r *QuoteRepository) CompleteUpdate(ctx context.Context, id uuid.UUID, attempt int, price decimal.Decimal) error {
-	return r.execLeaseGuarded(ctx,
+	return r.execLeaseGuarded(ctx, "complete update",
 		`UPDATE quote_updates SET status = 'completed', price = $3::numeric,
 		 fetched_at = clock_timestamp(), error_message = NULL, available_at = NULL`+leaseGuard,
 		id, attempt, domain.FormatPrice(price))
 }
 
 func (r *QuoteRepository) ScheduleRetry(ctx context.Context, id uuid.UUID, attempt int, delay time.Duration, errMsg string) error {
-	return r.execLeaseGuarded(ctx,
+	return r.execLeaseGuarded(ctx, "schedule retry",
 		`UPDATE quote_updates SET status = 'pending', error_message = $4,
 		 available_at = clock_timestamp() + ($3 * INTERVAL '1 microsecond')`+leaseGuard,
 		id, attempt, max(0, delay.Microseconds()), errMsg)
 }
 
 func (r *QuoteRepository) FailUpdate(ctx context.Context, id uuid.UUID, attempt int, errMsg string) error {
-	return r.execLeaseGuarded(ctx,
+	return r.execLeaseGuarded(ctx, "fail update",
 		`UPDATE quote_updates SET status = 'failed', error_message = $3, available_at = NULL`+leaseGuard,
 		id, attempt, errMsg)
 }
 
-func (r *QuoteRepository) execLeaseGuarded(ctx context.Context, query string, args ...any) error {
+func (r *QuoteRepository) execLeaseGuarded(ctx context.Context, op, query string, args ...any) error {
 	tag, err := r.pool.Exec(ctx, query, args...)
 	if err != nil {
-		return fmt.Errorf("write quote update: %w", err)
+		return fmt.Errorf("%s: %w", op, err)
 	}
 	if tag.RowsAffected() == 0 {
 		return domain.ErrLeaseLost
@@ -195,11 +205,8 @@ func scanQuoteUpdate(row pgx.Row) (domain.QuoteUpdate, error) {
 	var u domain.QuoteUpdate
 	var pair string
 	err := row.Scan(&u.ID, &pair, &u.Status, &u.Price, &u.FetchedAt, &u.CreatedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return domain.QuoteUpdate{}, domain.ErrNotFound
-	}
 	if err != nil {
-		return domain.QuoteUpdate{}, fmt.Errorf("read quote update: %w", err)
+		return domain.QuoteUpdate{}, err
 	}
 	u.CurrencyPair, err = domain.ParseCurrencyPair(pair)
 	if err != nil {
