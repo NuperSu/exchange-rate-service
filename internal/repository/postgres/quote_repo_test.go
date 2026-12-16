@@ -198,6 +198,15 @@ func TestIntegrationConcurrentEnqueue(t *testing.T) {
 			if count != 1 || createdCount != 1 {
 				t.Fatalf("rows=%d created=%d, want 1 each", count, createdCount)
 			}
+			if tc.key != "" {
+				var mappedID uuid.UUID
+				if err := pool.QueryRow(ctx, "SELECT update_id FROM idempotency_keys WHERE key = $1", tc.key).Scan(&mappedID); err != nil {
+					t.Fatal(err)
+				}
+				if mappedID != id {
+					t.Fatalf("key maps to %s, want %s", mappedID, id)
+				}
+			}
 		})
 	}
 }

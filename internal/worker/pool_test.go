@@ -103,6 +103,21 @@ func testConfig() Config {
 	return Config{Count: 1, PollInterval: time.Hour, LeaseDuration: 30 * time.Second, MaxAttempts: 3, RetryBaseDelay: time.Second}
 }
 
+func startTestPool(t *testing.T, pool *Pool) {
+	t.Helper()
+	pool.Start(t.Context())
+	t.Cleanup(pool.Wait)
+}
+
+func waitForStartupDrain(t *testing.T, store *memJobStore) {
+	t.Helper()
+	select {
+	case <-store.emptyClaims:
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker did not finish startup drain")
+	}
+}
+
 func TestPoolCompletesJobOnNotify(t *testing.T) {
 	jobID := uuid.New()
 	store := newMemJobStore()
@@ -122,13 +137,8 @@ func TestPoolCompletesJobOnNotify(t *testing.T) {
 
 	pool := NewPool(store, prov, discardLogger(), testConfig())
 
-	ctx, cancel := context.WithCancel(context.Background())
-	pool.Start(ctx)
-	select {
-	case <-store.emptyClaims:
-	case <-time.After(2 * time.Second):
-		t.Fatal("worker did not finish startup drain")
-	}
+	startTestPool(t, pool)
+	waitForStartupDrain(t, store)
 	store.enqueue(job)
 	pool.Notify()
 
@@ -141,9 +151,6 @@ func TestPoolCompletesJobOnNotify(t *testing.T) {
 		t.Fatal("timed out waiting for job completion")
 	}
 
-	cancel()
-	pool.Wait()
-
 	store.mu.Lock()
 	gotRate := store.completed[jobID]
 	store.mu.Unlock()
@@ -152,65 +159,62 @@ func TestPoolCompletesJobOnNotify(t *testing.T) {
 	}
 }
 
+func TestPoolProcessesJobWithoutNotification(t *testing.T) {
+	store := newMemJobStore()
+	cfg := testConfig()
+	cfg.PollInterval = 20 * time.Millisecond
+	prov := &stubProvider{fn: func(context.Context, domain.CurrencyPair) (decimal.Decimal, error) {
+		return decimal.NewFromInt(1), nil
+	}}
+	startTestPool(t, NewPool(store, prov, discardLogger(), cfg))
+	waitForStartupDrain(t, store)
+
+	job := domain.ClaimedJob{ID: uuid.New(), CurrencyPair: domain.CurrencyPair{Base: "USD", Quote: "EUR"}}
+	store.enqueue(job)
+	select {
+	case id := <-store.completeDone:
+		if id != job.ID {
+			t.Fatalf("completed %s, want %s", id, job.ID)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("polling did not pick up the job")
+	}
+}
+
 func TestSingleNotificationDrainsMultipleJobs(t *testing.T) {
 	store := newMemJobStore()
-	const jobCount = 5
-	wantIDs := make(map[uuid.UUID]struct{}, jobCount)
-	jobs := make([]domain.ClaimedJob, jobCount)
-	for i := range jobCount {
-		id := uuid.New()
-		wantIDs[id] = struct{}{}
-		jobs[i] = domain.ClaimedJob{
-			ID:           id,
-			CurrencyPair: domain.CurrencyPair{Base: "EUR", Quote: "MXN"},
-		}
-	}
-
 	wantRate := decimal.RequireFromString("21.4740")
-	prov := &stubProvider{
-		fn: func(context.Context, domain.CurrencyPair) (decimal.Decimal, error) {
-			return wantRate, nil
-		},
-	}
-
+	prov := &stubProvider{fn: func(context.Context, domain.CurrencyPair) (decimal.Decimal, error) {
+		return wantRate, nil
+	}}
 	pool := NewPool(store, prov, discardLogger(), testConfig())
+	startTestPool(t, pool)
+	waitForStartupDrain(t, store)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	pool.Start(ctx)
-	select {
-	case <-store.emptyClaims:
-	case <-time.After(2 * time.Second):
-		t.Fatal("worker did not finish startup drain")
-	}
-
-	for _, job := range jobs {
-		store.enqueue(job)
+	pending := make(map[uuid.UUID]struct{})
+	for _, quote := range []string{"MXN", "USD", "GBP", "JPY", "CAD"} {
+		id := uuid.New()
+		pending[id] = struct{}{}
+		store.enqueue(domain.ClaimedJob{ID: id, CurrencyPair: domain.CurrencyPair{Base: "EUR", Quote: quote}})
 	}
 	pool.Notify()
 
-	gotIDs := make(map[uuid.UUID]struct{}, jobCount)
 	deadline := time.After(2 * time.Second)
-	for len(gotIDs) < jobCount {
+	for len(pending) > 0 {
 		select {
 		case id := <-store.completeDone:
-			gotIDs[id] = struct{}{}
+			if _, ok := pending[id]; !ok {
+				t.Fatalf("unexpected or duplicate completion: %s", id)
+			}
+			delete(pending, id)
+			store.mu.Lock()
+			got := store.completed[id]
+			store.mu.Unlock()
+			if !got.Equal(wantRate) {
+				t.Errorf("job %s completed rate = %s, want %s", id, got, wantRate)
+			}
 		case <-deadline:
-			t.Fatalf("completed %d/%d jobs after single notification", len(gotIDs), jobCount)
-		}
-	}
-
-	cancel()
-	pool.Wait()
-
-	for id := range wantIDs {
-		if _, ok := gotIDs[id]; !ok {
-			t.Errorf("job %s did not complete", id)
-		}
-		store.mu.Lock()
-		gotRate, ok := store.completed[id]
-		store.mu.Unlock()
-		if !ok || !gotRate.Equal(wantRate) {
-			t.Errorf("job %s completed rate = %s (ok=%v), want %s", id, gotRate, ok, wantRate)
+			t.Fatalf("%d jobs still pending after one notification", len(pending))
 		}
 	}
 }
@@ -229,8 +233,7 @@ func TestPoolSchedulesRetryOnTemporaryError(t *testing.T) {
 
 	pool := NewPool(store, prov, discardLogger(), testConfig())
 
-	ctx, cancel := context.WithCancel(context.Background())
-	pool.Start(ctx)
+	startTestPool(t, pool)
 
 	select {
 	case gotID := <-store.retryDone:
@@ -243,9 +246,6 @@ func TestPoolSchedulesRetryOnTemporaryError(t *testing.T) {
 	if got := store.retried[jobID]; got != time.Second {
 		t.Errorf("retry delay = %v, want 1s", got)
 	}
-
-	cancel()
-	pool.Wait()
 }
 
 func TestPoolFailsPermanentlyOnNonTemporaryErrorOrExhaustedAttempts(t *testing.T) {
@@ -282,8 +282,7 @@ func TestPoolFailsPermanentlyOnNonTemporaryErrorOrExhaustedAttempts(t *testing.T
 
 			pool := NewPool(store, prov, discardLogger(), testConfig())
 
-			ctx, cancel := context.WithCancel(context.Background())
-			pool.Start(ctx)
+			startTestPool(t, pool)
 
 			select {
 			case gotID := <-store.failDone:
@@ -293,9 +292,6 @@ func TestPoolFailsPermanentlyOnNonTemporaryErrorOrExhaustedAttempts(t *testing.T
 			case <-time.After(2 * time.Second):
 				t.Fatal("timed out waiting for permanent failure")
 			}
-
-			cancel()
-			pool.Wait()
 		})
 	}
 }
@@ -333,8 +329,12 @@ func TestPersistenceFailureUsesAttemptBudget(t *testing.T) {
 			}}
 			pool := NewPool(store, prov, discardLogger(), testConfig())
 			pool.processJob(context.Background(), 1, domain.ClaimedJob{ID: id, Attempts: attempt})
-			if attempt > 3 && calls != 0 {
-				t.Fatal("provider called after exhausted reclaim")
+			wantCalls := 1
+			if attempt > 3 {
+				wantCalls = 0
+			}
+			if calls != wantCalls {
+				t.Fatalf("provider calls = %d, want %d", calls, wantCalls)
 			}
 			if attempt < 3 {
 				if got, ok := store.retried[id]; !ok {

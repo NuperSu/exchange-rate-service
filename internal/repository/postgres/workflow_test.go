@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -92,27 +91,30 @@ func TestIntegrationHTTPWorkerRestart(t *testing.T) {
 	}
 }
 
-type recordingProvider struct {
-	mu    sync.Mutex
-	calls map[domain.CurrencyPair]int
-	rates map[domain.CurrencyPair]decimal.Decimal
-	delay time.Duration
+type blockingProvider struct {
+	started chan domain.CurrencyPair
+	release chan struct{}
+	rates   map[domain.CurrencyPair]decimal.Decimal
 }
 
-func (p *recordingProvider) GetRate(_ context.Context, pair domain.CurrencyPair) (decimal.Decimal, error) {
-	if p.delay > 0 {
-		time.Sleep(p.delay)
+func (p *blockingProvider) GetRate(ctx context.Context, pair domain.CurrencyPair) (decimal.Decimal, error) {
+	select {
+	case p.started <- pair:
+	case <-ctx.Done():
+		return decimal.Zero, ctx.Err()
 	}
-	p.mu.Lock()
-	p.calls[pair]++
-	rate := p.rates[pair]
-	p.mu.Unlock()
-	return rate, nil
+	select {
+	case <-p.release:
+		return p.rates[pair], nil
+	case <-ctx.Done():
+		return decimal.Zero, ctx.Err()
+	}
 }
 
 func TestIntegrationConcurrentWorkersClaimDistinctJobs(t *testing.T) {
-	repo, _ := setupTestRepo(t)
-	ctx := t.Context()
+	repo, dbPool := setupTestRepo(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 
 	pairs := []domain.CurrencyPair{
 		{Base: "USD", Quote: "MXN"},
@@ -134,60 +136,55 @@ func TestIntegrationConcurrentWorkersClaimDistinctJobs(t *testing.T) {
 		jobIDs[pair] = u.ID
 	}
 
-	prov := &recordingProvider{
-		calls: make(map[domain.CurrencyPair]int, len(pairs)),
-		rates: rates,
-		delay: 25 * time.Millisecond,
+	const workers = 4
+	prov := &blockingProvider{
+		started: make(chan domain.CurrencyPair, len(pairs)),
+		release: make(chan struct{}),
+		rates:   rates,
 	}
-
 	pool := worker.NewPool(repo, prov, slog.New(slog.DiscardHandler), worker.Config{
-		Count:          4,
+		Count:          workers,
 		PollInterval:   time.Hour,
 		LeaseDuration:  time.Minute,
 		MaxAttempts:    3,
 		RetryBaseDelay: time.Millisecond,
 	})
-
-	workerCtx, cancel := context.WithCancel(ctx)
-	pool.Start(workerCtx)
-	defer func() {
-		cancel()
+	pool.Start(ctx)
+	t.Cleanup(func() {
 		pool.Wait()
-	}()
+		if extra := len(prov.started); extra != 0 {
+			t.Errorf("unexpected extra provider calls: %d", extra)
+		}
+	})
 
-	deadline := time.Now().Add(5 * time.Second)
+	// Hold the first calls open until every worker owns a distinct job.
+	seen := make(map[domain.CurrencyPair]bool)
+	for len(seen) < len(pairs) {
+		select {
+		case pair := <-prov.started:
+			if _, expected := jobIDs[pair]; !expected || seen[pair] {
+				t.Fatalf("unexpected or duplicate provider call for %s", pair)
+			}
+			seen[pair] = true
+			if len(seen) == workers {
+				close(prov.release)
+			}
+		case <-ctx.Done():
+			t.Fatalf("only %d provider calls started with %d workers: %v", len(seen), workers, ctx.Err())
+		}
+	}
+
 	for {
-		completed := 0
-		for _, pair := range pairs {
-			got, err := repo.GetUpdateByID(ctx, jobIDs[pair])
-			if err != nil {
-				t.Fatalf("GetUpdateByID(%s): %v", pair, err)
-			}
-			if got.Status == domain.StatusCompleted {
-				completed++
-			}
+		var completed int
+		if err := dbPool.QueryRow(ctx, "SELECT count(*) FROM quote_updates WHERE status = 'completed'").Scan(&completed); err != nil {
+			t.Fatalf("waiting for completed jobs: %v", err)
 		}
 		if completed == len(pairs) {
 			break
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("only %d/%d jobs completed before deadline", completed, len(pairs))
-		}
 		time.Sleep(10 * time.Millisecond)
 	}
-
-	cancel()
-	pool.Wait()
-
-	prov.mu.Lock()
-	defer prov.mu.Unlock()
-	totalCalls := 0
 	for _, pair := range pairs {
-		if got := prov.calls[pair]; got != 1 {
-			t.Errorf("provider calls for %s = %d, want 1", pair, got)
-		}
-		totalCalls += prov.calls[pair]
-
 		u, err := repo.GetUpdateByID(ctx, jobIDs[pair])
 		if err != nil {
 			t.Fatalf("GetUpdateByID(%s): %v", pair, err)
@@ -195,9 +192,6 @@ func TestIntegrationConcurrentWorkersClaimDistinctJobs(t *testing.T) {
 		if u.Status != domain.StatusCompleted || u.Price == nil || !u.Price.Equal(rates[pair]) {
 			t.Errorf("job %s = %+v, want completed with price %s", pair, u, rates[pair])
 		}
-	}
-	if totalCalls != len(pairs) {
-		t.Errorf("total provider calls = %d, want %d", totalCalls, len(pairs))
 	}
 }
 
@@ -231,5 +225,8 @@ func TestIntegrationHistoricalQuoteAfterAllowlistChange(t *testing.T) {
 
 	if _, err := svc.RequestUpdate(ctx, "EUR/MXN", ""); !errors.Is(err, domain.ErrUnsupportedCurrency) {
 		t.Fatalf("RequestUpdate(EUR/MXN) error = %v, want ErrUnsupportedCurrency", err)
+	}
+	if _, err := svc.GetLatestQuote(ctx, "EUR/MXN"); !errors.Is(err, domain.ErrUnsupportedCurrency) {
+		t.Fatalf("GetLatestQuote(EUR/MXN) error = %v, want ErrUnsupportedCurrency", err)
 	}
 }
