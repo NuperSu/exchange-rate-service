@@ -14,7 +14,13 @@ import (
 	"exchange-rate-service/internal/domain"
 )
 
-const maxAwesomeResponseBytes = 1 << 20 // 1 MiB
+const (
+	maxAwesomeResponseBytes = 1 << 20 // 1 MiB
+
+	// PostgreSQL NUMERIC limits without a declared precision or scale.
+	maxNumericScale         = 16_383
+	maxNumericIntegerDigits = 131_072
+)
 
 type AwesomeAPIClient struct {
 	baseURL    string
@@ -107,7 +113,7 @@ func (q awesomeQuote) midpoint() (decimal.Decimal, error) {
 	if atQuoteScale := mid.Truncate(-sum.Exponent()); atQuoteScale.Equal(mid) {
 		return atQuoteScale, nil
 	}
-	if mid.Exponent() < -16383 {
+	if mid.Exponent() < -maxNumericScale {
 		return decimal.Zero, &Error{Message: "midpoint exceeds PostgreSQL numeric scale"}
 	}
 	return mid, nil
@@ -116,6 +122,6 @@ func (q awesomeQuote) midpoint() (decimal.Decimal, error) {
 func parsePrice(raw string) (decimal.Decimal, bool) {
 	price, err := decimal.NewFromString(raw)
 	// Bound both exponents before comparing or adding the two prices.
-	return price, err == nil && price.IsPositive() && price.Exponent() >= -16383 &&
-		int64(price.NumDigits())+int64(price.Exponent()) <= 131072
+	return price, err == nil && price.IsPositive() && price.Exponent() >= -maxNumericScale &&
+		int64(price.NumDigits())+int64(price.Exponent()) <= maxNumericIntegerDigits
 }

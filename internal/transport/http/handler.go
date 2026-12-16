@@ -2,8 +2,7 @@ package httptransport
 
 import (
 	"context"
-	"encoding/json"
-	jsonv2 "encoding/json/v2"
+	"encoding/json/v2"
 	"errors"
 	"log/slog"
 	"mime"
@@ -229,14 +228,14 @@ func (h *Handler) writeError(w http.ResponseWriter, status int, code, message st
 func (h *Handler) writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
-	if err := json.NewEncoder(w).Encode(payload); err != nil {
+	if err := json.MarshalWrite(w, payload); err != nil {
 		h.logger.Error("failed to encode json response", slog.Any("error", err))
 	}
 }
 
 func (h *Handler) decodeUpdateRequest(w http.ResponseWriter, r *http.Request, dst *createQuoteUpdateRequest) bool {
 	body := http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
-	err := jsonv2.UnmarshalRead(body, dst, jsonv2.RejectUnknownMembers(true))
+	err := json.UnmarshalRead(body, dst, json.RejectUnknownMembers(true))
 	if err == nil {
 		return true
 	}
