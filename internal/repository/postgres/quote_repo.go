@@ -35,14 +35,13 @@ func (r *QuoteRepository) EnqueueUpdate(
 	pair domain.CurrencyPair,
 	idempotencyKey string,
 ) (domain.QuoteUpdate, bool, error) {
-	if idempotencyKey != "" {
-		existing, found, err := r.findByIdempotencyKey(ctx, idempotencyKey, pair)
-		if err != nil {
-			return domain.QuoteUpdate{}, false, err
-		}
-		if found {
-			return existing, false, nil
-		}
+	if idempotencyKey == "" {
+		return enqueueOrReuse(ctx, r.pool, pair.String())
+	}
+
+	existing, found, err := r.findByIdempotencyKey(ctx, idempotencyKey, pair)
+	if err != nil || found {
+		return existing, false, err
 	}
 
 	tx, err := r.pool.Begin(ctx)
@@ -58,16 +57,18 @@ func (r *QuoteRepository) EnqueueUpdate(
 		return domain.QuoteUpdate{}, false, err
 	}
 
-	if idempotencyKey != "" {
-		inserted, err := insertIdempotencyKey(ctx, tx, idempotencyKey, target.ID)
-		if err != nil {
-			return domain.QuoteUpdate{}, false, err
+	mappedID, err := bindIdempotencyKey(ctx, tx, idempotencyKey, target.ID)
+	if err != nil {
+		return domain.QuoteUpdate{}, false, err
+	}
+	if mappedID != target.ID {
+		// Discard any provisional job and release the connection before reading the winner.
+		_ = tx.Rollback(ctx)
+		winner, err := r.GetUpdateByID(ctx, mappedID)
+		if err == nil && winner.CurrencyPair != pair {
+			return domain.QuoteUpdate{}, false, domain.ErrIdempotencyConflict
 		}
-		if !inserted {
-			// Another request stored this key first. Release the connection before looking up its update.
-			_ = tx.Rollback(ctx)
-			return r.mustFindByIdempotencyKey(ctx, idempotencyKey, pair)
-		}
+		return winner, false, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {
@@ -108,13 +109,13 @@ func (r *QuoteRepository) GetLatestByPair(ctx context.Context, pair domain.Curre
 	return latest, nil
 }
 
-// ClaimNextPending skips locked rows and returns nil if no due job or expired lease is available.
-func (r *QuoteRepository) ClaimNextPending(ctx context.Context, leaseDuration time.Duration) (*domain.ClaimedJob, error) {
+// ClaimNext skips locked rows and returns nil if no due job or expired lease is available.
+func (r *QuoteRepository) ClaimNext(ctx context.Context, leaseDuration time.Duration) (*domain.ClaimedJob, error) {
 	const query = `
 		WITH next_job AS (
 			SELECT id
 			FROM quote_updates
-			WHERE status IN ('pending', 'processing') AND available_at <= NOW()
+			WHERE available_at <= NOW()
 			ORDER BY available_at, created_at, id
 			FOR UPDATE SKIP LOCKED
 			LIMIT 1
@@ -135,7 +136,7 @@ func (r *QuoteRepository) ClaimNextPending(ctx context.Context, leaseDuration ti
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("claim next pending job: %w", err)
+		return nil, fmt.Errorf("claim next job: %w", err)
 	}
 	job.CurrencyPair, err = domain.ParseCurrencyPair(pair)
 	if err != nil {
@@ -157,15 +158,15 @@ func (r *QuoteRepository) CompleteUpdate(ctx context.Context, id uuid.UUID, atte
 	return r.execLeaseGuarded(ctx, "complete update", query, id, domain.FormatPrice(price), fetchedAt.UTC(), attempt)
 }
 
-func (r *QuoteRepository) ScheduleRetry(ctx context.Context, id uuid.UUID, attempt int, availableAt time.Time, errMsg string) error {
+func (r *QuoteRepository) ScheduleRetry(ctx context.Context, id uuid.UUID, attempt int, delay time.Duration, errMsg string) error {
 	const query = `
 		UPDATE quote_updates
 		SET status = 'pending',
-		    available_at = $2,
+		    available_at = clock_timestamp() + ($2 * INTERVAL '1 microsecond'),
 		    error_message = $3
 		WHERE id = $1 AND status = 'processing' AND attempts = $4
 	`
-	return r.execLeaseGuarded(ctx, "schedule retry", query, id, availableAt.UTC(), errMsg, attempt)
+	return r.execLeaseGuarded(ctx, "schedule retry", query, id, max(0, delay.Microseconds()), errMsg, attempt)
 }
 
 func (r *QuoteRepository) FailUpdate(ctx context.Context, id uuid.UUID, attempt int, errMsg string) error {
@@ -209,18 +210,11 @@ func (r *QuoteRepository) findByIdempotencyKey(
 	return update, true, nil
 }
 
-func (r *QuoteRepository) mustFindByIdempotencyKey(ctx context.Context, key string, expectedPair domain.CurrencyPair) (domain.QuoteUpdate, bool, error) {
-	existing, found, err := r.findByIdempotencyKey(ctx, key, expectedPair)
-	if err != nil {
-		return domain.QuoteUpdate{}, false, err
-	}
-	if !found {
-		return domain.QuoteUpdate{}, false, fmt.Errorf("idempotency key %q conflicted but could not be reloaded", key)
-	}
-	return existing, false, nil
+type queryRower interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-func enqueueOrReuse(ctx context.Context, tx pgx.Tx, pair string) (domain.QuoteUpdate, bool, error) {
+func enqueueOrReuse(ctx context.Context, db queryRower, pair string) (domain.QuoteUpdate, bool, error) {
 	const query = `
 		INSERT INTO quote_updates (id, currency_pair) VALUES ($1, $2)
 		ON CONFLICT (currency_pair) WHERE status IN ('pending', 'processing') DO SELECT
@@ -230,24 +224,26 @@ func enqueueOrReuse(ctx context.Context, tx pgx.Tx, pair string) (domain.QuoteUp
 	if err != nil {
 		return domain.QuoteUpdate{}, false, fmt.Errorf("generate update ID: %w", err)
 	}
-	update, err := scanQuoteUpdate(tx.QueryRow(ctx, query, id, pair))
+	update, err := scanQuoteUpdate(db.QueryRow(ctx, query, id, pair))
 	if err != nil {
 		return domain.QuoteUpdate{}, false, fmt.Errorf("enqueue quote update: %w", err)
 	}
 	return update, update.ID == id, nil
 }
 
-func insertIdempotencyKey(ctx context.Context, tx pgx.Tx, key string, updateID uuid.UUID) (bool, error) {
+func bindIdempotencyKey(ctx context.Context, tx pgx.Tx, key string, updateID uuid.UUID) (uuid.UUID, error) {
 	const query = `
 		INSERT INTO idempotency_keys (key, update_id)
 		VALUES ($1, $2)
-		ON CONFLICT (key) DO NOTHING
+		ON CONFLICT (key) DO SELECT
+		RETURNING update_id
 	`
-	tag, err := tx.Exec(ctx, query, key, updateID)
+	var mappedID uuid.UUID
+	err := tx.QueryRow(ctx, query, key, updateID).Scan(&mappedID)
 	if err != nil {
-		return false, fmt.Errorf("insert idempotency key: %w", err)
+		return uuid.Nil, fmt.Errorf("bind idempotency key: %w", err)
 	}
-	return tag.RowsAffected() == 1, nil
+	return mappedID, nil
 }
 
 func scanQuoteUpdate(row pgx.Row) (domain.QuoteUpdate, error) {

@@ -34,7 +34,7 @@ type memJobStore struct {
 	mu           sync.Mutex
 	queue        []domain.ClaimedJob
 	completed    map[uuid.UUID]decimal.Decimal
-	retried      map[uuid.UUID]time.Time
+	retried      map[uuid.UUID]time.Duration
 	failed       map[uuid.UUID]string
 	completeDone chan uuid.UUID
 	retryDone    chan uuid.UUID
@@ -46,7 +46,7 @@ func newMemJobStore(jobs ...domain.ClaimedJob) *memJobStore {
 	return &memJobStore{
 		queue:        jobs,
 		completed:    make(map[uuid.UUID]decimal.Decimal),
-		retried:      make(map[uuid.UUID]time.Time),
+		retried:      make(map[uuid.UUID]time.Duration),
 		failed:       make(map[uuid.UUID]string),
 		completeDone: make(chan uuid.UUID, 16),
 		retryDone:    make(chan uuid.UUID, 16),
@@ -55,7 +55,7 @@ func newMemJobStore(jobs ...domain.ClaimedJob) *memJobStore {
 	}
 }
 
-func (m *memJobStore) ClaimNextPending(_ context.Context, _ time.Duration) (*domain.ClaimedJob, error) {
+func (m *memJobStore) ClaimNext(_ context.Context, _ time.Duration) (*domain.ClaimedJob, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if len(m.queue) == 0 {
@@ -79,9 +79,9 @@ func (m *memJobStore) CompleteUpdate(_ context.Context, id uuid.UUID, _ int, pri
 	return nil
 }
 
-func (m *memJobStore) ScheduleRetry(_ context.Context, id uuid.UUID, _ int, next time.Time, _ string) error {
+func (m *memJobStore) ScheduleRetry(_ context.Context, id uuid.UUID, _ int, delay time.Duration, _ string) error {
 	m.mu.Lock()
-	m.retried[id] = next
+	m.retried[id] = delay
 	m.mu.Unlock()
 	m.retryDone <- id
 	return nil
@@ -177,6 +177,9 @@ func TestPoolSchedulesRetryOnTemporaryError(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for retry scheduling")
 	}
+	if got := store.retried[jobID]; got != time.Second {
+		t.Errorf("retry delay = %v, want 1s", got)
+	}
 
 	cancel()
 	pool.Wait()
@@ -248,11 +251,11 @@ func (s *failingCompletionStore) CompleteUpdate(ctx context.Context, _ uuid.UUID
 	return s.completionErr
 }
 
-func (s *failingCompletionStore) ScheduleRetry(ctx context.Context, id uuid.UUID, attempt int, next time.Time, message string) error {
+func (s *failingCompletionStore) ScheduleRetry(ctx context.Context, id uuid.UUID, attempt int, delay time.Duration, message string) error {
 	if deadline, ok := ctx.Deadline(); ok {
 		s.retryDeadline = deadline
 	}
-	return s.memJobStore.ScheduleRetry(ctx, id, attempt, next, message)
+	return s.memJobStore.ScheduleRetry(ctx, id, attempt, delay, message)
 }
 
 func TestPersistenceFailureUsesAttemptBudget(t *testing.T) {
@@ -271,8 +274,10 @@ func TestPersistenceFailureUsesAttemptBudget(t *testing.T) {
 				t.Fatal("provider called after exhausted reclaim")
 			}
 			if attempt < 3 {
-				if _, ok := store.retried[id]; !ok {
+				if got, ok := store.retried[id]; !ok {
 					t.Fatal("persistence failure not retried")
+				} else if want := time.Duration(1<<(attempt-1)) * time.Second; got != want {
+					t.Fatalf("retry delay = %v, want %v", got, want)
 				}
 			} else if _, ok := store.failed[id]; !ok {
 				t.Fatal("exhausted job not failed")
@@ -304,8 +309,10 @@ func TestShutdownAndPrivateFailureMessages(t *testing.T) {
 		id := uuid.New()
 		pool.processJob(ctx, 1, domain.ClaimedJob{ID: id, Attempts: attempt})
 		if attempt < 3 {
-			if _, ok := store.retried[id]; !ok {
+			if got, ok := store.retried[id]; !ok {
 				t.Fatal("shutdown job not released")
+			} else if got != 0 {
+				t.Fatalf("shutdown retry delay = %v, want 0", got)
 			}
 		} else if got := store.failed[id]; got != "worker shutting down" {
 			t.Fatalf("failure message=%q", got)

@@ -82,7 +82,7 @@ func TestIntegrationIdempotencyKeyReplayAndConflict(t *testing.T) {
 
 	price := decimal.RequireFromString("21.45230000")
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	claim, err := repo.ClaimNextPending(ctx, time.Minute)
+	claim, err := repo.ClaimNext(ctx, time.Minute)
 	if err != nil || claim == nil || claim.ID != first.ID {
 		t.Fatalf("claim = %v, err = %v", claim, err)
 	}
@@ -152,7 +152,7 @@ func TestIntegrationClaimsAndMonotonicLatest(t *testing.T) {
 	if err := repo.CompleteUpdate(ctx, j2.ID, j2.Attempts, decimal.RequireFromString("19.99000000"), newerTime.Add(-5*time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if claimed, err := repo.ClaimNextPending(ctx, time.Minute); err != nil || claimed != nil {
+	if claimed, err := repo.ClaimNext(ctx, time.Minute); err != nil || claimed != nil {
 		t.Fatalf("empty queue claim=%+v err=%v", claimed, err)
 	}
 
@@ -287,17 +287,17 @@ func TestIntegrationFutureRetryIsNotClaimed(t *testing.T) {
 	repo, pool := setupTestRepo(t)
 	ctx := t.Context()
 	job := enqueueAndClaim(t, repo, domain.CurrencyPair{Base: "EUR", Quote: "USD"})
-	if err := repo.ScheduleRetry(ctx, job.ID, job.Attempts, time.Now().Add(time.Hour), "temporary"); err != nil {
+	if err := repo.ScheduleRetry(ctx, job.ID, job.Attempts, time.Hour, "temporary"); err != nil {
 		t.Fatal(err)
 	}
-	claimed, err := repo.ClaimNextPending(ctx, time.Minute)
+	claimed, err := repo.ClaimNext(ctx, time.Minute)
 	if err != nil || claimed != nil {
 		t.Fatalf("early claim=%+v err=%v", claimed, err)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE quote_updates SET available_at=NOW()-INTERVAL '1 second' WHERE id=$1`, job.ID); err != nil {
 		t.Fatal(err)
 	}
-	claimed, err = repo.ClaimNextPending(ctx, time.Minute)
+	claimed, err = repo.ClaimNext(ctx, time.Minute)
 	if err != nil || claimed == nil || claimed.ID != job.ID || claimed.Attempts != job.Attempts+1 {
 		t.Fatalf("due claim=%+v err=%v", claimed, err)
 	}
@@ -329,7 +329,7 @@ func enqueueAndClaim(t *testing.T, repo *QuoteRepository, pair domain.CurrencyPa
 	if err != nil {
 		t.Fatal(err)
 	}
-	job, err := repo.ClaimNextPending(t.Context(), time.Minute)
+	job, err := repo.ClaimNext(t.Context(), time.Minute)
 	if err != nil || job == nil || job.ID != update.ID {
 		t.Fatalf("claim=%+v err=%v, want id=%s", job, err, update.ID)
 	}
@@ -351,7 +351,7 @@ func TestIntegrationActivePairUniqueConstraint(t *testing.T) {
 			t.Fatalf("duplicate %s insert: %v, want unique violation", status, err)
 		}
 	}
-	claim, err := repo.ClaimNextPending(ctx, time.Minute)
+	claim, err := repo.ClaimNext(ctx, time.Minute)
 	if err != nil || claim == nil || claim.ID != job.ID {
 		t.Fatalf("claim=%+v err=%v", claim, err)
 	}
@@ -394,7 +394,7 @@ func TestIntegrationClaimOrdersEligibilityCreationAndID(t *testing.T) {
 		}
 	}
 	for _, index := range []int{4, 3, 2, 1, 0} {
-		job, err := repo.ClaimNextPending(ctx, time.Minute)
+		job, err := repo.ClaimNext(ctx, time.Minute)
 		if err != nil || job == nil || job.ID != ids[index] {
 			t.Fatalf("claim=%+v err=%v, want %s", job, err, ids[index])
 		}
@@ -426,5 +426,110 @@ func TestIntegrationQuoteConstraints(t *testing.T) {
 	_, err = pool.Exec(ctx, "INSERT INTO idempotency_keys (key, update_id) VALUES (repeat('é', 65), $1)", job.ID)
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.ConstraintName != "valid_key_length" {
 		t.Fatalf("expected byte limit for multibyte key, got %v", err)
+	}
+}
+
+func TestIntegrationConcurrentCrossPairKeyConflictRollsBackJob(t *testing.T) {
+	repo, pool := setupTestRepo(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	lock, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Rollback(context.Background()) }()
+	if _, err := lock.Exec(ctx, `LOCK TABLE idempotency_keys IN SHARE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		update  domain.QuoteUpdate
+		created bool
+		err     error
+	}
+	results := make(chan result, 2)
+	for _, pair := range []domain.CurrencyPair{{Base: "EUR", Quote: "USD"}, {Base: "GBP", Quote: "USD"}} {
+		go func() {
+			update, created, err := repo.EnqueueUpdate(ctx, pair, "cross-pair-key")
+			results <- result{update, created, err}
+		}()
+	}
+	// Both transactions must create their jobs before competing for the key.
+	for {
+		var blocked int
+		if err := lock.QueryRow(ctx, `SELECT count(*) FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		if blocked >= 2 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := lock.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var winner domain.QuoteUpdate
+	conflicts, created := 0, 0
+	for range 2 {
+		got := <-results
+		if errors.Is(got.err, domain.ErrIdempotencyConflict) {
+			conflicts++
+		} else if got.err != nil {
+			t.Fatal(got.err)
+		} else if got.created {
+			created++
+			winner = got.update
+		} else {
+			t.Fatalf("unexpected replay: %+v", got.update)
+		}
+	}
+	if conflicts != 1 || created != 1 {
+		t.Fatalf("conflicts=%d created=%d, want one each", conflicts, created)
+	}
+	var jobs, keys int
+	var storedID uuid.UUID
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM quote_updates`).Scan(&jobs); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM idempotency_keys`).Scan(&keys); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT update_id FROM idempotency_keys WHERE key='cross-pair-key'`).Scan(&storedID); err != nil {
+		t.Fatal(err)
+	}
+	if jobs != 1 || keys != 1 || storedID != winner.ID {
+		t.Fatalf("jobs=%d keys=%d stored=%s winner=%s", jobs, keys, storedID, winner.ID)
+	}
+}
+
+func TestIntegrationOlderKeyReplayPreservesNewerActiveJob(t *testing.T) {
+	repo, pool := setupTestRepo(t)
+	ctx := t.Context()
+	pair := domain.CurrencyPair{Base: "EUR", Quote: "USD"}
+	older, created, err := repo.EnqueueUpdate(ctx, pair, "older-key")
+	if err != nil || !created {
+		t.Fatalf("older enqueue=%+v created=%v err=%v", older, created, err)
+	}
+	claim, err := repo.ClaimNext(ctx, time.Minute)
+	if err != nil || claim == nil || claim.ID != older.ID {
+		t.Fatalf("claim=%+v err=%v", claim, err)
+	}
+	if err := repo.CompleteUpdate(ctx, claim.ID, claim.Attempts, decimal.NewFromInt(2), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	newer, created, err := repo.EnqueueUpdate(ctx, pair, "newer-key")
+	if err != nil || !created || newer.ID == older.ID {
+		t.Fatalf("newer enqueue=%+v created=%v err=%v", newer, created, err)
+	}
+	replay, created, err := repo.EnqueueUpdate(ctx, pair, "older-key")
+	if err != nil || created || replay.ID != older.ID || replay.Status != domain.StatusCompleted {
+		t.Fatalf("older replay=%+v created=%v err=%v", replay, created, err)
+	}
+	active, created, err := repo.EnqueueUpdate(ctx, pair, "")
+	if err != nil || created || active.ID != newer.ID || active.Status != domain.StatusPending {
+		t.Fatalf("active=%+v created=%v err=%v", active, created, err)
+	}
+	var jobs int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM quote_updates`).Scan(&jobs); err != nil || jobs != 2 {
+		t.Fatalf("jobs=%d err=%v, want 2", jobs, err)
 	}
 }

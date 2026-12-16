@@ -45,7 +45,7 @@ CREATE TABLE idempotency_keys (
 
 CREATE INDEX idx_quote_updates_queue
     ON quote_updates (available_at, created_at, id)
-    WHERE status IN ('pending', 'processing');
+    WHERE available_at IS NOT NULL;
 
 CREATE UNIQUE INDEX idx_quote_updates_inflight_pair
     ON quote_updates (currency_pair)

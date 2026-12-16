@@ -78,9 +78,11 @@ A partial unique index allows one pending or processing job per pair. A request 
 
 ### At-least-once processing
 
-The `quote_updates` table holds both the queue and the quote history. After committing a new job, the service signals a worker through a Go channel. Workers also poll PostgreSQL to catch missed notifications and pick up jobs after a restart.
+The `quote_updates` table holds both the queue and the quote history. Without an idempotency key, one SQL statement creates or reuses an active job. For a new key, a transaction saves the job and its key mapping together. If a concurrent request binds the key to a different job first, the losing transaction rolls back and the service checks the winning job’s pair.
 
-Workers select due jobs in `available_at`, `created_at`, then `id` order and use `FOR UPDATE SKIP LOCKED` to claim different jobs without waiting on each other. The `available_at` timestamp schedules both retries and lease expiry. If a worker crashes after fetching a rate but before saving it, another worker can repeat the fetch once the lease expires. Each claim increments the attempt number. Only the current attempt can complete, reschedule or fail the job.
+After creating a job, the service signals a worker through a channel buffered to the worker count. Each worker keeps claiming jobs until none are due. Workers also poll PostgreSQL to catch missed notifications and pick up jobs after a restart.
+
+Workers select due jobs in `available_at`, `created_at`, then `id` order and use `FOR UPDATE SKIP LOCKED` to claim different jobs without waiting on each other. PostgreSQL uses its own clock to set `available_at` for retries and lease expiry. Completed and failed jobs have a null `available_at` and stay out of the queue index. If a worker crashes after fetching a rate but before saving it, another worker can repeat the fetch once the lease expires. Each claim increments the attempt number. Only the current attempt can complete, reschedule or fail the job.
 
 Workers retry temporary failures with exponential backoff. Interrupted attempts count toward `WORKER_MAX_ATTEMPTS`.
 
