@@ -53,8 +53,8 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.HTTPAddr != ":8080" {
 		t.Errorf("HTTPAddr = %q, want :8080", cfg.HTTPAddr)
 	}
-	if cfg.WorkerCount != 1 {
-		t.Errorf("WorkerCount = %d, want 1", cfg.WorkerCount)
+	if cfg.Worker.Count != 1 {
+		t.Errorf("Worker.Count = %d, want 1", cfg.Worker.Count)
 	}
 	if cfg.AwesomeAPIBaseURL != "https://economia.awesomeapi.com.br" {
 		t.Errorf("AwesomeAPIBaseURL = %q, want https://economia.awesomeapi.com.br", cfg.AwesomeAPIBaseURL)
@@ -76,7 +76,10 @@ func TestLoadCustomEnv(t *testing.T) {
 	t.Setenv("WORKER_COUNT", "4")
 	t.Setenv("SUPPORTED_CURRENCIES", "usd, eur, mxn, gbp, USD")
 	t.Setenv("WORKER_POLL_INTERVAL", "500ms")
-	t.Setenv("LOG_LEVEL", "warning")
+	t.Setenv("WORKER_LEASE_DURATION", "45s")
+	t.Setenv("WORKER_MAX_ATTEMPTS", "5")
+	t.Setenv("WORKER_RETRY_BASE_DELAY", "750ms")
+	t.Setenv("LOG_LEVEL", "warn")
 	t.Setenv("AWESOMEAPI_BASE_URL", "https://example.test/api")
 	t.Setenv("AWESOMEAPI_TIMEOUT", "7s")
 	t.Setenv("AWESOMEAPI_KEY", "test-key")
@@ -89,13 +92,16 @@ func TestLoadCustomEnv(t *testing.T) {
 	if cfg.HTTPAddr != ":9090" {
 		t.Errorf("HTTPAddr = %q, want :9090", cfg.HTTPAddr)
 	}
-	if cfg.WorkerCount != 4 {
-		t.Errorf("WorkerCount = %d, want 4", cfg.WorkerCount)
+	if cfg.Worker.Count != 4 {
+		t.Errorf("Worker.Count = %d, want 4", cfg.Worker.Count)
 	}
-	if cfg.WorkerPollInterval != 500*time.Millisecond {
-		t.Errorf("WorkerPollInterval = %v, want 500ms", cfg.WorkerPollInterval)
+	if cfg.Worker.PollInterval != 500*time.Millisecond {
+		t.Errorf("Worker.PollInterval = %v, want 500ms", cfg.Worker.PollInterval)
 	}
-	if cfg.LogLevel.Level != slog.LevelWarn {
+	if cfg.Worker.LeaseDuration != 45*time.Second || cfg.Worker.MaxAttempts != 5 || cfg.Worker.RetryBaseDelay != 750*time.Millisecond {
+		t.Errorf("unexpected worker settings: %+v", cfg.Worker)
+	}
+	if cfg.LogLevel != slog.LevelWarn {
 		t.Errorf("LogLevel = %v, want WARN", cfg.LogLevel)
 	}
 	if cfg.AwesomeAPIBaseURL != "https://example.test/api" || cfg.AwesomeAPITimeout != 7*time.Second || cfg.AwesomeAPIKey != "test-key" {
@@ -158,6 +164,10 @@ func TestValidateErrors(t *testing.T) {
 		{
 			name: "shutdown timeout below worker persist budget",
 			env:  map[string]string{"SHUTDOWN_TIMEOUT": "4s"},
+		},
+		{
+			name: "nonstandard log level",
+			env:  map[string]string{"LOG_LEVEL": "warning"},
 		},
 		{
 			name: "invalid log level",

@@ -30,7 +30,7 @@ func run() error {
 	}
 
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
-		Level: cfg.LogLevel.Level,
+		Level: cfg.LogLevel,
 	}))
 	slog.SetDefault(logger)
 
@@ -52,13 +52,7 @@ func run() error {
 	repo := postgres.NewQuoteRepository(dbPool)
 	rateProvider := provider.NewAwesomeAPIClient(cfg.AwesomeAPIBaseURL, cfg.AwesomeAPITimeout, cfg.AwesomeAPIKey)
 
-	workerPool := worker.NewPool(repo, rateProvider, logger, worker.Config{
-		WorkerCount:    cfg.WorkerCount,
-		PollInterval:   cfg.WorkerPollInterval,
-		LeaseDuration:  cfg.WorkerLeaseDuration,
-		MaxAttempts:    cfg.WorkerMaxAttempts,
-		RetryBaseDelay: cfg.WorkerRetryBaseDelay,
-	})
+	workerPool := worker.NewPool(repo, rateProvider, logger, cfg.Worker)
 
 	quoteSvc := service.NewQuoteService(repo, cfg.SupportedCurrencies, workerPool)
 	handler := httptransport.NewHandler(quoteSvc, repo, logger)

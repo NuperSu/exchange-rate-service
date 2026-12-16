@@ -104,7 +104,7 @@ make build
 
 See [`.env.example`](.env.example) for the defaults. Compose reads `.env` and builds the database URL from `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB`. It publishes PostgreSQL on `127.0.0.1:5432` and the API on port `8080`. Override the host ports with `POSTGRES_PORT` and `HTTP_PORT`.
 
-The binary reads environment variables from your shell. Export `DATABASE_URL` and `HTTP_ADDR` there if you need to override the defaults.
+The binary reads environment variables from your shell. Set `LOG_LEVEL` to a standard Go log level such as `debug`, `info`, `warn` or `error`. Export `DATABASE_URL` and `HTTP_ADDR` there if you need to override the defaults.
 
 The server uses the shorter of `HTTP_READ_TIMEOUT` and `HTTP_REQUEST_TIMEOUT` to read the headers and body. Keep `HTTP_REQUEST_TIMEOUT` below `HTTP_WRITE_TIMEOUT` so the server has time to return HTTP 503 if a body read or database wait times out.
 

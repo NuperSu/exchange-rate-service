@@ -100,7 +100,7 @@ func discardLogger() *slog.Logger {
 }
 
 func testConfig() Config {
-	return Config{WorkerCount: 1, PollInterval: time.Hour, LeaseDuration: 30 * time.Second, MaxAttempts: 3, RetryBaseDelay: time.Second}
+	return Config{Count: 1, PollInterval: time.Hour, LeaseDuration: 30 * time.Second, MaxAttempts: 3, RetryBaseDelay: time.Second}
 }
 
 func TestPoolCompletesJobOnNotify(t *testing.T) {

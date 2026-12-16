@@ -21,7 +21,7 @@ type Config struct {
 	HTTPIdleTimeout    time.Duration `env:"HTTP_IDLE_TIMEOUT" envDefault:"60s"`
 	ShutdownTimeout    time.Duration `env:"SHUTDOWN_TIMEOUT" envDefault:"15s"`
 
-	LogLevel LogLevel `env:"LOG_LEVEL" envDefault:"info"`
+	LogLevel slog.Level `env:"LOG_LEVEL" envDefault:"info"`
 
 	DatabaseURL string `env:"DATABASE_URL" envDefault:"postgres://postgres:postgres@localhost:5432/quotes?sslmode=disable"`
 	DBMaxConns  int32  `env:"DB_MAX_CONNS" envDefault:"10"`
@@ -29,11 +29,7 @@ type Config struct {
 
 	SupportedCurrencies []string `env:"SUPPORTED_CURRENCIES" envSeparator:"," envDefault:"USD,EUR,MXN"`
 
-	WorkerCount          int           `env:"WORKER_COUNT" envDefault:"1"`
-	WorkerPollInterval   time.Duration `env:"WORKER_POLL_INTERVAL" envDefault:"2s"`
-	WorkerLeaseDuration  time.Duration `env:"WORKER_LEASE_DURATION" envDefault:"30s"`
-	WorkerMaxAttempts    int           `env:"WORKER_MAX_ATTEMPTS" envDefault:"3"`
-	WorkerRetryBaseDelay time.Duration `env:"WORKER_RETRY_BASE_DELAY" envDefault:"2s"`
+	Worker worker.Config `envPrefix:"WORKER_"`
 
 	AwesomeAPIBaseURL string        `env:"AWESOMEAPI_BASE_URL" envDefault:"https://economia.awesomeapi.com.br"`
 	AwesomeAPITimeout time.Duration `env:"AWESOMEAPI_TIMEOUT" envDefault:"10s"`
@@ -51,17 +47,6 @@ func Load() (Config, error) {
 	}
 
 	return cfg, nil
-}
-
-// LogLevel accepts the standard slog levels and the warning alias.
-type LogLevel struct{ slog.Level }
-
-func (l *LogLevel) UnmarshalText(raw []byte) error {
-	value := strings.TrimSpace(string(raw))
-	if strings.EqualFold(value, "warning") {
-		value = "warn"
-	}
-	return l.Level.UnmarshalText([]byte(value))
 }
 
 // Validate checks configuration values and normalizes currency codes.
@@ -90,16 +75,16 @@ func (c *Config) Validate() error {
 	if c.DBMinConns < 0 || c.DBMinConns > c.DBMaxConns {
 		return fmt.Errorf("DB_MIN_CONNS must be between 0 and DB_MAX_CONNS")
 	}
-	if c.WorkerCount < 1 {
+	if c.Worker.Count < 1 {
 		return fmt.Errorf("WORKER_COUNT must be >= 1")
 	}
-	if c.WorkerPollInterval <= 0 {
+	if c.Worker.PollInterval <= 0 {
 		return fmt.Errorf("WORKER_POLL_INTERVAL must be > 0")
 	}
-	if c.WorkerMaxAttempts < 1 {
+	if c.Worker.MaxAttempts < 1 {
 		return fmt.Errorf("WORKER_MAX_ATTEMPTS must be >= 1")
 	}
-	if c.WorkerRetryBaseDelay <= 0 {
+	if c.Worker.RetryBaseDelay <= 0 {
 		return fmt.Errorf("WORKER_RETRY_BASE_DELAY must be > 0")
 	}
 	parsedBaseURL, err := url.Parse(strings.TrimSpace(c.AwesomeAPIBaseURL))
@@ -109,7 +94,7 @@ func (c *Config) Validate() error {
 	if c.AwesomeAPITimeout <= 0 {
 		return fmt.Errorf("AWESOMEAPI_TIMEOUT must be > 0")
 	}
-	if c.WorkerLeaseDuration <= c.AwesomeAPITimeout+worker.PersistShutdownTimeout {
+	if c.Worker.LeaseDuration <= c.AwesomeAPITimeout+worker.PersistShutdownTimeout {
 		return fmt.Errorf("WORKER_LEASE_DURATION must exceed AWESOMEAPI_TIMEOUT by more than %s", worker.PersistShutdownTimeout)
 	}
 

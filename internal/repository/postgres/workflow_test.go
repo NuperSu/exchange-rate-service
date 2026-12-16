@@ -30,7 +30,7 @@ func TestIntegrationHTTPWorkerRestart(t *testing.T) {
 	}))
 	defer upstream.Close()
 	client := provider.NewAwesomeAPIClient(upstream.URL, 5*time.Second, "")
-	cfg := worker.Config{WorkerCount: 1, MaxAttempts: 2, LeaseDuration: time.Minute, PollInterval: time.Hour, RetryBaseDelay: time.Millisecond}
+	cfg := worker.Config{Count: 1, MaxAttempts: 2, LeaseDuration: time.Minute, PollInterval: time.Hour, RetryBaseDelay: time.Millisecond}
 	start := func() (*worker.Pool, func()) {
 		pool := worker.NewPool(repo, client, nil, cfg)
 		ctx, cancel := context.WithCancel(context.Background())

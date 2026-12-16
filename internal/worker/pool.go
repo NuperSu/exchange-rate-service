@@ -25,11 +25,11 @@ type JobStore interface {
 }
 
 type Config struct {
-	WorkerCount    int
-	PollInterval   time.Duration
-	LeaseDuration  time.Duration
-	MaxAttempts    int
-	RetryBaseDelay time.Duration
+	Count          int           `env:"COUNT" envDefault:"1"`
+	PollInterval   time.Duration `env:"POLL_INTERVAL" envDefault:"2s"`
+	LeaseDuration  time.Duration `env:"LEASE_DURATION" envDefault:"30s"`
+	MaxAttempts    int           `env:"MAX_ATTEMPTS" envDefault:"3"`
+	RetryBaseDelay time.Duration `env:"RETRY_BASE_DELAY" envDefault:"2s"`
 }
 
 type Pool struct {
@@ -51,7 +51,7 @@ func NewPool(store JobStore, rateProvider provider.RateProvider, logger *slog.Lo
 		provider: rateProvider,
 		logger:   logger,
 		cfg:      cfg,
-		notifyCh: make(chan struct{}, cfg.WorkerCount),
+		notifyCh: make(chan struct{}, cfg.Count),
 	}
 }
 
@@ -66,13 +66,13 @@ func (p *Pool) Notify() {
 // Start launches the workers. After canceling ctx, call Wait before closing the database pool.
 func (p *Pool) Start(ctx context.Context) {
 	p.logger.Info("starting background worker pool",
-		slog.Int("worker_count", p.cfg.WorkerCount),
+		slog.Int("worker_count", p.cfg.Count),
 		slog.Duration("poll_interval", p.cfg.PollInterval),
 		slog.Duration("lease_duration", p.cfg.LeaseDuration),
 		slog.Int("max_attempts", p.cfg.MaxAttempts),
 	)
 
-	for i := range p.cfg.WorkerCount {
+	for i := range p.cfg.Count {
 		p.wg.Go(func() { p.runWorker(ctx, i+1) })
 	}
 }
@@ -85,36 +85,29 @@ func (p *Pool) runWorker(ctx context.Context, workerID int) {
 	ticker := time.NewTicker(p.cfg.PollInterval)
 	defer ticker.Stop()
 
-	p.drain(ctx, workerID)
-
 	for {
+		p.drain(ctx, workerID)
+
 		select {
 		case <-ctx.Done():
 			p.logger.Info("worker stopping", slog.Int("worker_id", workerID))
 			return
 		case <-p.notifyCh:
-			p.drain(ctx, workerID)
 		case <-ticker.C:
-			p.drain(ctx, workerID)
 		}
 	}
 }
 
 func (p *Pool) drain(ctx context.Context, workerID int) {
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-
+	for ctx.Err() == nil {
 		job, err := p.store.ClaimNext(ctx, p.cfg.LeaseDuration)
 		if err != nil {
-			if ctx.Err() != nil {
-				return
+			if ctx.Err() == nil {
+				p.logger.Error("failed to claim next job",
+					slog.Int("worker_id", workerID),
+					slog.Any("error", err),
+				)
 			}
-			p.logger.Error("failed to claim next job",
-				slog.Int("worker_id", workerID),
-				slog.Any("error", err),
-			)
 			return
 		}
 		if job == nil {
@@ -184,6 +177,7 @@ func (p *Pool) processJob(ctx context.Context, workerID int, job domain.ClaimedJ
 }
 
 func (p *Pool) retryDelay(attempt int) time.Duration {
+	// Start at the base delay on attempt one and double up to 64 times the base delay.
 	shift := min(max(attempt, 1)-1, 6)
 	return p.cfg.RetryBaseDelay << shift
 }
