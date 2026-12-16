@@ -42,11 +42,18 @@ type handler struct {
 type quoteUpdateResponse struct {
 	ID           string `json:"id"`
 	CurrencyPair string `json:"currency_pair"`
-	Status       string `json:"status,omitempty"`
+	Status       string `json:"status"`
 	Price        string `json:"price,omitempty"`
 	FetchedAt    string `json:"updated_at,omitempty"`
 	Error        string `json:"error,omitempty"`
-	CreatedAt    string `json:"created_at,omitempty"`
+	CreatedAt    string `json:"created_at"`
+}
+
+type latestQuoteResponse struct {
+	ID           string `json:"id"`
+	CurrencyPair string `json:"currency_pair"`
+	Price        string `json:"price"`
+	FetchedAt    string `json:"updated_at"`
 }
 
 type errorEnvelope struct {
@@ -128,7 +135,7 @@ func (h *handler) getLatestQuote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.writeJSON(w, http.StatusOK, quoteUpdateResponse{
+	h.writeJSON(w, http.StatusOK, latestQuoteResponse{
 		ID:           latest.UpdateID.String(),
 		CurrencyPair: latest.CurrencyPair.String(),
 		Price:        domain.FormatPrice(latest.Price),
