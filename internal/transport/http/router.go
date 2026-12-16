@@ -18,9 +18,7 @@ func NewRouter(svc QuoteService, ready ReadinessChecker, logger *slog.Logger) ht
 	h := &handler{svc: svc, ready: ready, logger: logger}
 
 	r := chi.NewRouter()
-	r.Use(middleware.RequestID)
-	r.Use(requestLoggerMiddleware(logger))
-	r.Use(middleware.Recoverer)
+	r.Use(middleware.RequestID, h.logRequest, middleware.Recoverer)
 
 	r.Get("/healthz", h.healthz)
 	r.Get("/readyz", h.readyz)
@@ -49,26 +47,16 @@ func static(contentType string, body []byte) http.HandlerFunc {
 	}
 }
 
-func requestLoggerMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			start := time.Now()
-			ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
-			requestID := middleware.GetReqID(r.Context())
-			if requestID != "" {
-				ww.Header().Set("X-Request-ID", requestID)
-			}
-
-			next.ServeHTTP(ww, r)
-
-			logger.Info("http request",
-				slog.String("method", r.Method),
-				slog.String("path", r.URL.Path),
-				slog.Int("status", ww.Status()),
-				slog.Int("bytes", ww.BytesWritten()),
-				slog.Duration("duration", time.Since(start)),
-				slog.String("request_id", requestID),
-			)
-		})
-	}
+func (h *handler) logRequest(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+		requestID := middleware.GetReqID(r.Context())
+		if requestID != "" {
+			ww.Header().Set("X-Request-ID", requestID)
+		}
+		next.ServeHTTP(ww, r)
+		h.logger.Info("http request", "method", r.Method, "path", r.URL.Path,
+			"status", ww.Status(), "bytes", ww.BytesWritten(), "duration", time.Since(start), "request_id", requestID)
+	})
 }

@@ -65,14 +65,9 @@ func (c *AwesomeAPIClient) GetRate(ctx context.Context, pair domain.CurrencyPair
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	if resp.StatusCode != http.StatusOK {
-		temporary := resp.StatusCode == http.StatusTooManyRequests ||
-			resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode >= 500
-		return decimal.Zero, &Error{
-			Temporary:  temporary,
-			StatusCode: resp.StatusCode,
-			Message:    http.StatusText(resp.StatusCode),
-		}
+	if status := resp.StatusCode; status != http.StatusOK {
+		temporary := status == http.StatusTooManyRequests || status == http.StatusRequestTimeout || status >= 500
+		return decimal.Zero, &Error{Temporary: temporary, StatusCode: status, Message: http.StatusText(status)}
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAwesomeResponseBytes+1))

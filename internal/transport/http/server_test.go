@@ -8,9 +8,9 @@ import (
 	"net"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
-	"time"
 
 	"exchange-rate-service/internal/config"
 )
@@ -30,9 +30,7 @@ func TestSlowUpdateBodyReturnsServiceUnavailable(t *testing.T) {
 	go func() { done <- Serve(ctx, listener, router, cfg) }()
 	defer func() {
 		stop()
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
+		require.NoError(t, <-done)
 	}()
 
 	conn, err := net.DialTimeout("tcp", listener.Addr().String(), time.Second)
@@ -48,7 +46,6 @@ func TestSlowUpdateBodyReturnsServiceUnavailable(t *testing.T) {
 	defer func() { _ = resp.Body.Close() }()
 	var got errorEnvelope
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&got))
-	if resp.StatusCode != http.StatusServiceUnavailable || got.Error.Code != "SERVICE_UNAVAILABLE" {
-		t.Fatalf("status=%d error=%+v", resp.StatusCode, got.Error)
-	}
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+	require.Equal(t, "SERVICE_UNAVAILABLE", got.Error.Code)
 }

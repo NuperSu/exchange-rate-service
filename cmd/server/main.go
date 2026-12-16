@@ -18,7 +18,7 @@ import (
 
 func main() {
 	if err := run(); err != nil {
-		slog.Error("server exited with error", slog.Any("error", err))
+		slog.Error("server exited with error", "error", err)
 		os.Exit(1)
 	}
 }
@@ -29,9 +29,7 @@ func run() error {
 		return err
 	}
 
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
-		Level: cfg.LogLevel,
-	}))
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: cfg.LogLevel}))
 	slog.SetDefault(logger)
 
 	rootCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -61,10 +59,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	logger.Info("HTTP server listening",
-		slog.String("addr", listener.Addr().String()),
-		slog.Any("supported_currencies", cfg.SupportedCurrencies),
-	)
+	logger.Info("HTTP server listening", "addr", listener.Addr().String(), "supported_currencies", cfg.SupportedCurrencies)
 
 	// Workers stop fetching on the shutdown signal while active HTTP requests finish.
 	workerPool.Start(rootCtx)

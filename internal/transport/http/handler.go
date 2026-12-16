@@ -39,10 +39,6 @@ type handler struct {
 	logger *slog.Logger
 }
 
-type createQuoteUpdateRequest struct {
-	CurrencyPair string `json:"currency_pair"`
-}
-
 type quoteUpdateResponse struct {
 	ID           string `json:"id"`
 	CurrencyPair string `json:"currency_pair"`
@@ -72,20 +68,22 @@ func (h *handler) createQuoteUpdate(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "Content-Type must be application/json")
 		return
 	}
-	var req createQuoteUpdateRequest
-	if !h.decodeUpdateRequest(w, r, &req) {
+	var req struct {
+		CurrencyPair string `json:"currency_pair"`
+	}
+	body := http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
+	if err := json.UnmarshalRead(body, &req, json.RejectUnknownMembers(true)); err != nil {
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			h.writeError(w, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "request body exceeds the 64 KiB limit")
+		} else if timeout, ok := errors.AsType[net.Error](err); ok && timeout.Timeout() {
+			h.handleDomainError(w, context.DeadlineExceeded)
+		} else {
+			h.writeError(w, http.StatusBadRequest, "INVALID_JSON", "request body must be a single JSON object containing only currency_pair")
+		}
 		return
 	}
-
-	idempotencyKey := r.Header.Get(idempotencyHeader)
-	update, err := h.svc.RequestUpdate(r.Context(), req.CurrencyPair, idempotencyKey)
-	if err != nil {
-		h.handleDomainError(w, err)
-		return
-	}
-
-	w.Header().Set("Location", "/api/v1/quotes/updates/"+update.ID.String())
-	h.writeJSON(w, http.StatusAccepted, toQuoteUpdateResponse(update))
+	update, err := h.svc.RequestUpdate(r.Context(), req.CurrencyPair, r.Header.Get(idempotencyHeader))
+	h.writeUpdate(w, http.StatusAccepted, update, err)
 }
 
 func (h *handler) getQuoteByID(w http.ResponseWriter, r *http.Request) {
@@ -98,12 +96,18 @@ func (h *handler) getQuoteByID(w http.ResponseWriter, r *http.Request) {
 	}
 
 	update, err := h.svc.GetUpdateByID(r.Context(), id)
+	h.writeUpdate(w, http.StatusOK, update, err)
+}
+
+func (h *handler) writeUpdate(w http.ResponseWriter, status int, update domain.QuoteUpdate, err error) {
 	if err != nil {
 		h.handleDomainError(w, err)
 		return
 	}
-
-	h.writeJSON(w, http.StatusOK, toQuoteUpdateResponse(update))
+	if status == http.StatusAccepted {
+		w.Header().Set("Location", "/api/v1/quotes/updates/"+update.ID.String())
+	}
+	h.writeJSON(w, status, toQuoteUpdateResponse(update))
 }
 
 func (h *handler) getLatestQuote(w http.ResponseWriter, r *http.Request) {
@@ -182,23 +186,6 @@ func (h *handler) writeJSON(w http.ResponseWriter, status int, payload any) {
 	if err := json.MarshalWrite(w, payload); err != nil {
 		h.logger.Error("failed to encode json response", slog.Any("error", err))
 	}
-}
-
-func (h *handler) decodeUpdateRequest(w http.ResponseWriter, r *http.Request, dst *createQuoteUpdateRequest) bool {
-	body := http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
-	err := json.UnmarshalRead(body, dst, json.RejectUnknownMembers(true))
-	if err == nil {
-		return true
-	}
-
-	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-		h.writeError(w, http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "request body exceeds the 64 KiB limit")
-	} else if timeout, ok := errors.AsType[net.Error](err); ok && timeout.Timeout() {
-		h.handleDomainError(w, context.DeadlineExceeded)
-	} else {
-		h.writeError(w, http.StatusBadRequest, "INVALID_JSON", "request body must be a single JSON object containing only currency_pair")
-	}
-	return false
 }
 
 func toQuoteUpdateResponse(u domain.QuoteUpdate) quoteUpdateResponse {
