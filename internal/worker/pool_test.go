@@ -152,6 +152,69 @@ func TestPoolCompletesJobOnNotify(t *testing.T) {
 	}
 }
 
+func TestSingleNotificationDrainsMultipleJobs(t *testing.T) {
+	store := newMemJobStore()
+	const jobCount = 5
+	wantIDs := make(map[uuid.UUID]struct{}, jobCount)
+	jobs := make([]domain.ClaimedJob, jobCount)
+	for i := range jobCount {
+		id := uuid.New()
+		wantIDs[id] = struct{}{}
+		jobs[i] = domain.ClaimedJob{
+			ID:           id,
+			CurrencyPair: domain.CurrencyPair{Base: "EUR", Quote: "MXN"},
+		}
+	}
+
+	wantRate := decimal.RequireFromString("21.4740")
+	prov := &stubProvider{
+		fn: func(context.Context, domain.CurrencyPair) (decimal.Decimal, error) {
+			return wantRate, nil
+		},
+	}
+
+	pool := NewPool(store, prov, discardLogger(), testConfig())
+
+	ctx, cancel := context.WithCancel(context.Background())
+	pool.Start(ctx)
+	select {
+	case <-store.emptyClaims:
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker did not finish startup drain")
+	}
+
+	for _, job := range jobs {
+		store.enqueue(job)
+	}
+	pool.Notify()
+
+	gotIDs := make(map[uuid.UUID]struct{}, jobCount)
+	deadline := time.After(2 * time.Second)
+	for len(gotIDs) < jobCount {
+		select {
+		case id := <-store.completeDone:
+			gotIDs[id] = struct{}{}
+		case <-deadline:
+			t.Fatalf("completed %d/%d jobs after single notification", len(gotIDs), jobCount)
+		}
+	}
+
+	cancel()
+	pool.Wait()
+
+	for id := range wantIDs {
+		if _, ok := gotIDs[id]; !ok {
+			t.Errorf("job %s did not complete", id)
+		}
+		store.mu.Lock()
+		gotRate, ok := store.completed[id]
+		store.mu.Unlock()
+		if !ok || !gotRate.Equal(wantRate) {
+			t.Errorf("job %s completed rate = %s (ok=%v), want %s", id, gotRate, ok, wantRate)
+		}
+	}
+}
+
 func TestPoolSchedulesRetryOnTemporaryError(t *testing.T) {
 	jobID := uuid.New()
 	store := newMemJobStore(domain.ClaimedJob{
