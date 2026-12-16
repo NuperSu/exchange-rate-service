@@ -9,9 +9,6 @@ info:
     Prices are decimal strings representing the midpoint of the AwesomeAPI bid and ask.
     For `EUR/MXN`, the price is the number of Mexican pesos per euro.
     Use the `X-Request-ID` response header to find a request in the server logs.
-servers:
-  - url: /
-    description: Current server origin
 tags:
   - name: Quotes
     description: Request a refresh or look up a rate
