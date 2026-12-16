@@ -34,21 +34,10 @@ type ReadinessChecker interface {
 	Ping(ctx context.Context) error
 }
 
-type Handler struct {
+type handler struct {
 	svc    QuoteService
 	ready  ReadinessChecker
 	logger *slog.Logger
-}
-
-func NewHandler(svc QuoteService, ready ReadinessChecker, logger *slog.Logger) *Handler {
-	if logger == nil {
-		logger = slog.Default()
-	}
-	return &Handler{
-		svc:    svc,
-		ready:  ready,
-		logger: logger,
-	}
 }
 
 type createQuoteUpdateRequest struct {
@@ -56,13 +45,13 @@ type createQuoteUpdateRequest struct {
 }
 
 type quoteUpdateResponse struct {
-	ID           string  `json:"id"`
-	CurrencyPair string  `json:"currency_pair"`
-	Status       string  `json:"status"`
-	Price        *string `json:"price,omitempty"`
-	FetchedAt    *string `json:"updated_at,omitempty"`
-	Error        *string `json:"error,omitempty"`
-	CreatedAt    string  `json:"created_at"`
+	ID           string `json:"id"`
+	CurrencyPair string `json:"currency_pair"`
+	Status       string `json:"status"`
+	Price        string `json:"price,omitempty"`
+	FetchedAt    string `json:"updated_at,omitempty"`
+	Error        string `json:"error,omitempty"`
+	CreatedAt    string `json:"created_at"`
 }
 
 type latestQuoteResponse struct {
@@ -81,7 +70,7 @@ type errorDetail struct {
 	Message string `json:"message"`
 }
 
-func (h *Handler) CreateQuoteUpdate(w http.ResponseWriter, r *http.Request) {
+func (h *handler) createQuoteUpdate(w http.ResponseWriter, r *http.Request) {
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || !strings.EqualFold(mediaType, "application/json") {
 		h.writeError(w, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "Content-Type must be application/json")
@@ -103,7 +92,7 @@ func (h *Handler) CreateQuoteUpdate(w http.ResponseWriter, r *http.Request) {
 	h.writeJSON(w, http.StatusAccepted, toQuoteUpdateResponse(update))
 }
 
-func (h *Handler) GetQuoteByID(w http.ResponseWriter, r *http.Request) {
+func (h *handler) getQuoteByID(w http.ResponseWriter, r *http.Request) {
 	rawID := chi.URLParam(r, "id")
 	var id uuid.UUID
 	if len(rawID) != 36 || id.UnmarshalText([]byte(rawID)) != nil {
@@ -120,7 +109,7 @@ func (h *Handler) GetQuoteByID(w http.ResponseWriter, r *http.Request) {
 	h.writeJSON(w, http.StatusOK, toQuoteUpdateResponse(update))
 }
 
-func (h *Handler) GetLatestQuote(w http.ResponseWriter, r *http.Request) {
+func (h *handler) getLatestQuote(w http.ResponseWriter, r *http.Request) {
 	rawPair := strings.TrimSpace(r.URL.Query().Get("pair"))
 	if rawPair == "" {
 		h.writeError(w, http.StatusBadRequest, "MISSING_CURRENCY_PAIR", "query parameter 'pair' is required (e.g., ?pair=EUR/MXN)")
@@ -141,11 +130,11 @@ func (h *Handler) GetLatestQuote(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (h *Handler) Healthz(w http.ResponseWriter, _ *http.Request) {
+func (h *handler) healthz(w http.ResponseWriter, _ *http.Request) {
 	h.writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-func (h *Handler) Readyz(w http.ResponseWriter, r *http.Request) {
+func (h *handler) readyz(w http.ResponseWriter, r *http.Request) {
 	if h.ready != nil {
 		ctx, cancel := context.WithTimeout(r.Context(), readyCheckTimeout)
 		defer cancel()
@@ -158,42 +147,17 @@ func (h *Handler) Readyz(w http.ResponseWriter, r *http.Request) {
 	h.writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 }
 
-func (h *Handler) OpenAPISpec(w http.ResponseWriter, _ *http.Request) {
+func (h *handler) openAPISpec(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(api.OpenAPISpec)
 }
 
-const swaggerUIHTML = `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Exchange Rate Service — API Docs</title>
-  <link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5.18.2/swagger-ui.css" />
-</head>
-<body>
-  <div id="swagger-ui"></div>
-  <script src="https://unpkg.com/swagger-ui-dist@5.18.2/swagger-ui-bundle.js"></script>
-  <script>
-    window.onload = function () {
-      SwaggerUIBundle({
-        url: "openapi.yaml",
-        dom_id: "#swagger-ui"
-      });
-    };
-  </script>
-</body>
-</html>
-`
-
-func (h *Handler) SwaggerUI(w http.ResponseWriter, _ *http.Request) {
+func (h *handler) swaggerUI(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(swaggerUIHTML))
+	_, _ = w.Write(api.SwaggerUI)
 }
 
-func (h *Handler) handleDomainError(w http.ResponseWriter, err error) {
+func (h *handler) handleDomainError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, context.Canceled):
 		// The client disconnected or shutdown closed the connection.
@@ -216,7 +180,7 @@ func (h *Handler) handleDomainError(w http.ResponseWriter, err error) {
 	}
 }
 
-func (h *Handler) writeError(w http.ResponseWriter, status int, code, message string) {
+func (h *handler) writeError(w http.ResponseWriter, status int, code, message string) {
 	h.writeJSON(w, status, errorEnvelope{
 		Error: errorDetail{
 			Code:    code,
@@ -225,7 +189,7 @@ func (h *Handler) writeError(w http.ResponseWriter, status int, code, message st
 	})
 }
 
-func (h *Handler) writeJSON(w http.ResponseWriter, status int, payload any) {
+func (h *handler) writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	if err := json.MarshalWrite(w, payload); err != nil {
@@ -233,7 +197,7 @@ func (h *Handler) writeJSON(w http.ResponseWriter, status int, payload any) {
 	}
 }
 
-func (h *Handler) decodeUpdateRequest(w http.ResponseWriter, r *http.Request, dst *createQuoteUpdateRequest) bool {
+func (h *handler) decodeUpdateRequest(w http.ResponseWriter, r *http.Request, dst *createQuoteUpdateRequest) bool {
 	body := http.MaxBytesReader(w, r.Body, maxRequestBodyBytes)
 	err := json.UnmarshalRead(body, dst, json.RejectUnknownMembers(true))
 	if err == nil {
@@ -258,16 +222,13 @@ func toQuoteUpdateResponse(u domain.QuoteUpdate) quoteUpdateResponse {
 		CreatedAt:    u.CreatedAt.UTC().Format(time.RFC3339Nano),
 	}
 	if u.Price != nil {
-		p := domain.FormatPrice(*u.Price)
-		resp.Price = &p
+		resp.Price = domain.FormatPrice(*u.Price)
 	}
 	if u.FetchedAt != nil {
-		ts := u.FetchedAt.UTC().Format(time.RFC3339Nano)
-		resp.FetchedAt = &ts
+		resp.FetchedAt = u.FetchedAt.UTC().Format(time.RFC3339Nano)
 	}
 	if u.Status == domain.StatusFailed {
-		message := "quote update failed"
-		resp.Error = &message
+		resp.Error = "quote update failed"
 	}
 	return resp
 }

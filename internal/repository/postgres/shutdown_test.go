@@ -43,7 +43,7 @@ func TestIntegrationBlockedEnqueue(t *testing.T) {
 				t.Fatal(err)
 			}
 			svc := service.NewQuoteService(repo, []string{"EUR", "MXN"}, nil)
-			router := httptransport.NewRouter(httptransport.NewHandler(svc, repo, nil))
+			router := httptransport.NewRouter(svc, pool, nil)
 			cfg := config.Config{HTTPRequestTimeout: tc.requestTimeout, ShutdownTimeout: 100 * time.Millisecond}
 			serverCtx, stop := context.WithCancel(ctx)
 			defer stop()

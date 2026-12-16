@@ -64,7 +64,7 @@ func TestCreateQuoteUpdate(t *testing.T) {
 		},
 	}
 
-	router := NewRouter(NewHandler(svc, stubReadiness{}, testLogger()))
+	router := NewRouter(svc, stubReadiness{}, testLogger())
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/quotes/updates", bytes.NewBufferString(`{"currency_pair":"EUR/MXN"}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Idempotency-Key", "req-key-1")
@@ -85,15 +85,20 @@ func TestCreateQuoteUpdate(t *testing.T) {
 		t.Errorf("service received pair=%q key=%q, want EUR/MXN & req-key-1", gotPair, gotKey)
 	}
 
-	var resp quoteUpdateResponse
+	var resp map[string]string
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if resp.ID != updateID.String() || resp.Status != "pending" {
+	if resp["id"] != updateID.String() || resp["status"] != "pending" {
 		t.Errorf("unexpected response: %+v", resp)
 	}
-	if resp.CreatedAt != "2026-12-12T00:00:00.123456789Z" {
-		t.Errorf("created_at = %q, want RFC3339Nano timestamp", resp.CreatedAt)
+	if got := resp["created_at"]; got != "2026-12-12T00:00:00.123456789Z" {
+		t.Errorf("created_at = %q, want RFC3339Nano timestamp", got)
+	}
+	for _, key := range []string{"price", "updated_at", "error"} {
+		if _, present := resp[key]; present {
+			t.Errorf("pending response should omit %s", key)
+		}
 	}
 }
 
@@ -105,7 +110,7 @@ func TestRequestLoggingOmitsQueryAndReturnsRequestID(t *testing.T) {
 	}}
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/quotes/latest?pair=PRIVATE-QUERY", nil)
 	rec := httptest.NewRecorder()
-	NewRouter(NewHandler(svc, stubReadiness{}, logger)).ServeHTTP(rec, req)
+	NewRouter(svc, stubReadiness{}, logger).ServeHTTP(rec, req)
 
 	requestID := rec.Header().Get("X-Request-ID")
 	if requestID == "" {
@@ -186,7 +191,7 @@ func TestCreateQuoteUpdateErrors(t *testing.T) {
 					return domain.QuoteUpdate{}, tc.svcErr
 				},
 			}
-			router := NewRouter(NewHandler(svc, stubReadiness{}, testLogger()))
+			router := NewRouter(svc, stubReadiness{}, testLogger())
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/quotes/updates", bytes.NewBufferString(tc.body))
 			req.Header.Set("Content-Type", "application/json")
 			rec := httptest.NewRecorder()
@@ -212,7 +217,7 @@ func TestCreateQuoteUpdateBodyLimit(t *testing.T) {
 		t.Fatal("service called for oversized request")
 		return domain.QuoteUpdate{}, nil
 	}}
-	router := NewRouter(NewHandler(svc, stubReadiness{}, testLogger()))
+	router := NewRouter(svc, stubReadiness{}, testLogger())
 	const valid = `{"currency_pair":"EUR/MXN"}`
 	padding := strings.Repeat(" ", maxRequestBodyBytes-len(valid)+1)
 	for _, body := range []string{padding + valid, valid + padding} {
@@ -247,7 +252,7 @@ func TestGetQuoteByID(t *testing.T) {
 			return domain.QuoteUpdate{}, domain.ErrNotFound
 		},
 	}
-	router := NewRouter(NewHandler(svc, stubReadiness{}, testLogger()))
+	router := NewRouter(svc, stubReadiness{}, testLogger())
 
 	t.Run("completed quote", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/quotes/updates/"+updateID.String(), nil)
@@ -261,10 +266,10 @@ func TestGetQuoteByID(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("decode response: %v", err)
 		}
-		if resp.Price == nil || *resp.Price != "21.452300" {
+		if resp.Price != "21.452300" {
 			t.Errorf("price = %v, want 21.452300", resp.Price)
 		}
-		if resp.FetchedAt == nil || *resp.FetchedAt != "2026-12-12T00:00:01.123456789Z" {
+		if resp.FetchedAt != "2026-12-12T00:00:01.123456789Z" {
 			t.Errorf("updated_at = %v, want RFC3339Nano timestamp", resp.FetchedAt)
 		}
 	})
@@ -303,7 +308,7 @@ func TestFailedQuoteResponseUsesGenericError(t *testing.T) {
 		Status:       domain.StatusFailed,
 		CreatedAt:    time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC),
 	})
-	if resp.Error == nil || *resp.Error != "quote update failed" {
+	if resp.Error != "quote update failed" {
 		t.Fatalf("error = %v, want generic failure message", resp.Error)
 	}
 }
@@ -313,7 +318,7 @@ func TestCreateQuoteUpdateRequiresJSONContentType(t *testing.T) {
 		t.Fatal("service called for unsupported content type")
 		return domain.QuoteUpdate{}, nil
 	}}
-	router := NewRouter(NewHandler(svc, stubReadiness{}, testLogger()))
+	router := NewRouter(svc, stubReadiness{}, testLogger())
 	for _, tc := range []struct{ name, contentType string }{
 		{name: "missing"},
 		{name: "wrong", contentType: "text/plain"},
@@ -337,7 +342,7 @@ func TestDeadlineExceededReturnsServiceUnavailable(t *testing.T) {
 	svc := &stubQuoteService{requestUpdateFn: func(context.Context, string, string) (domain.QuoteUpdate, error) {
 		return domain.QuoteUpdate{}, context.DeadlineExceeded
 	}}
-	router := NewRouter(NewHandler(svc, stubReadiness{}, testLogger()))
+	router := NewRouter(svc, stubReadiness{}, testLogger())
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/quotes/updates", strings.NewReader(`{"currency_pair":"EUR/MXN"}`))
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	rec := httptest.NewRecorder()
@@ -365,7 +370,7 @@ func TestGetLatestQuote(t *testing.T) {
 			return domain.LatestQuote{}, domain.ErrNotFound
 		},
 	}
-	router := NewRouter(NewHandler(svc, stubReadiness{}, testLogger()))
+	router := NewRouter(svc, stubReadiness{}, testLogger())
 
 	t.Run("success", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/quotes/latest?pair=EUR/MXN", nil)
@@ -404,7 +409,7 @@ func TestGetLatestQuote(t *testing.T) {
 }
 
 func TestHealthAndDocsEndpoints(t *testing.T) {
-	router := NewRouter(NewHandler(&stubQuoteService{}, stubReadiness{err: errors.New("db down")}, testLogger()))
+	router := NewRouter(&stubQuoteService{}, stubReadiness{err: errors.New("db down")}, testLogger())
 
 	t.Run("healthz ok", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/healthz", nil)

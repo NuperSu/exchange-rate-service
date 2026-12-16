@@ -17,7 +17,7 @@ import (
 )
 
 func TestIntegrationHTTPWorkerRestart(t *testing.T) {
-	repo, _ := setupTestRepo(t)
+	repo, dbPool := setupTestRepo(t)
 	var calls atomic.Int32
 	started := make(chan struct{})
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -40,7 +40,7 @@ func TestIntegrationHTTPWorkerRestart(t *testing.T) {
 	first, stop := start()
 	defer stop()
 	svc := service.NewQuoteService(repo, []string{"IDR", "USD"}, first)
-	router := httptransport.NewRouter(httptransport.NewHandler(svc, repo, nil))
+	router := httptransport.NewRouter(svc, dbPool, nil)
 	request := func(method, path, body string, status int) map[string]string {
 		t.Helper()
 		rec := httptest.NewRecorder()

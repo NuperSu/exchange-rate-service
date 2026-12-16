@@ -25,7 +25,7 @@ func TestSlowUpdateBodyReturnsServiceUnavailable(t *testing.T) {
 		ShutdownTimeout:    time.Second,
 	}
 	ctx, stop := context.WithCancel(t.Context())
-	router := NewRouter(NewHandler(nil, nil, testLogger()))
+	router := NewRouter(nil, nil, testLogger())
 	done := make(chan error, 1)
 	go func() { done <- Serve(ctx, listener, router, cfg) }()
 	defer func() {

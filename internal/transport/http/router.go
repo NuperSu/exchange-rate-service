@@ -9,21 +9,26 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 )
 
-func NewRouter(h *Handler) http.Handler {
+func NewRouter(svc QuoteService, ready ReadinessChecker, logger *slog.Logger) http.Handler {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	h := &handler{svc: svc, ready: ready, logger: logger}
+
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
-	r.Use(requestLoggerMiddleware(h.logger))
+	r.Use(requestLoggerMiddleware(logger))
 	r.Use(middleware.Recoverer)
 
-	r.Get("/healthz", h.Healthz)
-	r.Get("/readyz", h.Readyz)
-	r.Get("/openapi.yaml", h.OpenAPISpec)
-	r.Get("/docs", h.SwaggerUI)
+	r.Get("/healthz", h.healthz)
+	r.Get("/readyz", h.readyz)
+	r.Get("/openapi.yaml", h.openAPISpec)
+	r.Get("/docs", h.swaggerUI)
 
 	r.Route("/api/v1/quotes", func(r chi.Router) {
-		r.Post("/updates", h.CreateQuoteUpdate)
-		r.Get("/updates/{id}", h.GetQuoteByID)
-		r.Get("/latest", h.GetLatestQuote)
+		r.Post("/updates", h.createQuoteUpdate)
+		r.Get("/updates/{id}", h.getQuoteByID)
+		r.Get("/latest", h.getLatestQuote)
 	})
 	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {
 		h.writeError(w, http.StatusNotFound, "NOT_FOUND", "resource was not found")

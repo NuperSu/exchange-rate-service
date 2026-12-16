@@ -55,8 +55,7 @@ func run() error {
 	workerPool := worker.NewPool(repo, rateProvider, logger, cfg.Worker)
 
 	quoteSvc := service.NewQuoteService(repo, cfg.SupportedCurrencies, workerPool)
-	handler := httptransport.NewHandler(quoteSvc, repo, logger)
-	router := httptransport.NewRouter(handler)
+	router := httptransport.NewRouter(quoteSvc, dbPool, logger)
 
 	listener, err := net.Listen("tcp", cfg.HTTPAddr)
 	if err != nil {

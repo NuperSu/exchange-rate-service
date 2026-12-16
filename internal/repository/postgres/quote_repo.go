@@ -25,10 +25,6 @@ func NewQuoteRepository(pool *pgxpool.Pool) *QuoteRepository {
 	return &QuoteRepository{pool: pool}
 }
 
-func (r *QuoteRepository) Ping(ctx context.Context) error {
-	return r.pool.Ping(ctx)
-}
-
 // EnqueueUpdate checks the idempotency key first. It returns true only when it creates a job.
 func (r *QuoteRepository) EnqueueUpdate(
 	ctx context.Context,
