@@ -169,6 +169,13 @@ func TestCreateQuoteUpdateErrors(t *testing.T) {
 			wantCode:   "INVALID_JSON",
 		},
 		{
+			name:       "invalid currency pair",
+			body:       `{"currency_pair":"EURMXN"}`,
+			svcErr:     domain.ErrInvalidCurrencyPair,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   "INVALID_CURRENCY_PAIR",
+		},
+		{
 			name:       "unsupported currency",
 			body:       `{"currency_pair":"GBP/MXN"}`,
 			svcErr:     domain.ErrUnsupportedCurrency,
@@ -176,11 +183,32 @@ func TestCreateQuoteUpdateErrors(t *testing.T) {
 			wantCode:   "UNSUPPORTED_CURRENCY",
 		},
 		{
+			name:       "invalid idempotency key",
+			body:       `{"currency_pair":"EUR/MXN"}`,
+			svcErr:     domain.ErrInvalidIdempotencyKey,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   "INVALID_IDEMPOTENCY_KEY",
+		},
+		{
 			name:       "idempotency conflict",
 			body:       `{"currency_pair":"USD/MXN"}`,
 			svcErr:     domain.ErrIdempotencyConflict,
 			wantStatus: http.StatusConflict,
 			wantCode:   "IDEMPOTENCY_CONFLICT",
+		},
+		{
+			name:       "request deadline exceeded",
+			body:       `{"currency_pair":"USD/MXN"}`,
+			svcErr:     context.DeadlineExceeded,
+			wantStatus: http.StatusServiceUnavailable,
+			wantCode:   "SERVICE_UNAVAILABLE",
+		},
+		{
+			name:       "unhandled internal error",
+			body:       `{"currency_pair":"USD/MXN"}`,
+			svcErr:     errors.New("secret db error"),
+			wantStatus: http.StatusInternalServerError,
+			wantCode:   "INTERNAL_ERROR",
 		},
 	}
 
@@ -208,8 +236,29 @@ func TestCreateQuoteUpdateErrors(t *testing.T) {
 			if errResp.Error.Code != tc.wantCode {
 				t.Errorf("error.code = %q, want %q", errResp.Error.Code, tc.wantCode)
 			}
+			if tc.wantCode == "INTERNAL_ERROR" && strings.Contains(errResp.Error.Message, "secret") {
+				t.Errorf("internal error leaked details: %q", errResp.Error.Message)
+			}
 		})
 	}
+
+	t.Run("canceled context writes no body", func(t *testing.T) {
+		svc := &stubQuoteService{
+			requestUpdateFn: func(context.Context, string, string) (domain.QuoteUpdate, error) {
+				return domain.QuoteUpdate{}, context.Canceled
+			},
+		}
+		router := NewRouter(svc, stubReadiness{}, testLogger())
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/quotes/updates", bytes.NewBufferString(`{"currency_pair":"EUR/MXN"}`))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+
+		router.ServeHTTP(rec, req)
+
+		if rec.Body.Len() != 0 {
+			t.Fatalf("expected empty body on canceled context, got %q", rec.Body.String())
+		}
+	})
 }
 
 func TestCreateQuoteUpdateBodyLimit(t *testing.T) {
