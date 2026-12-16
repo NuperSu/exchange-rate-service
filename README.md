@@ -66,13 +66,13 @@ To read the last successful rate without starting a refresh, query the pair dire
 curl "$base/api/v1/quotes/latest?pair=EUR/MXN"
 ```
 
-Until the first successful refresh, this endpoint returns `404`. Subsequent failures leave the last successful rate available.
+Supply `pair` exactly once. Repeating it returns `400 Bad Request`. Until the first successful refresh, this endpoint returns `404`. Subsequent failures leave the last successful rate available.
 
 ## Design decisions
 
 ### Idempotency and in-flight deduplication
 
-If a request times out or the connection drops, retry with the same `Idempotency-Key` and pair. You get the original update ID even after the job completes or fails. Reusing the key for a different pair returns `409 Conflict`. The optional key must be valid UTF-8 and fit in 128 bytes after trimming whitespace.
+If a request times out or the connection drops, retry with the same `Idempotency-Key` and pair. You get the original update ID even after the job completes or fails. Reusing the key for a different pair returns `409 Conflict`. Send the optional header at most once. Repeated headers return `400 Bad Request`, even if their values match. The key must be valid UTF-8 and fit in 128 bytes after trimming whitespace.
 
 A partial unique index allows one pending or processing job per pair. A request with a new key or no key shares that job if it exists. Once the job finishes, use a new key or omit the header to start another refresh.
 

@@ -71,6 +71,10 @@ type errorDetail struct {
 }
 
 func (h *handler) createQuoteUpdate(w http.ResponseWriter, r *http.Request) {
+	if len(r.Header.Values(idempotencyHeader)) > 1 {
+		h.writeError(w, http.StatusBadRequest, "INVALID_IDEMPOTENCY_KEY", "Idempotency-Key must be provided at most once")
+		return
+	}
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || !strings.EqualFold(mediaType, "application/json") {
 		h.writeError(w, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "Content-Type must be application/json")
@@ -111,7 +115,12 @@ func (h *handler) getQuoteByID(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) getLatestQuote(w http.ResponseWriter, r *http.Request) {
-	rawPair := strings.TrimSpace(r.URL.Query().Get("pair"))
+	query := r.URL.Query()
+	if len(query["pair"]) > 1 {
+		h.writeError(w, http.StatusBadRequest, "INVALID_CURRENCY_PAIR", "query parameter 'pair' must be provided once")
+		return
+	}
+	rawPair := strings.TrimSpace(query.Get("pair"))
 	if rawPair == "" {
 		h.writeError(w, http.StatusBadRequest, "MISSING_CURRENCY_PAIR", "query parameter 'pair' is required (e.g., ?pair=EUR/MXN)")
 		return

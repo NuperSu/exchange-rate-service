@@ -102,6 +102,46 @@ func TestCreateQuoteUpdate(t *testing.T) {
 	}
 }
 
+func TestRepeatedIdempotencyKeyRejected(t *testing.T) {
+	for _, values := range [][]string{{"same", "same"}, {"first", "second"}} {
+		t.Run(strings.Join(values, "/"), func(t *testing.T) {
+			svc := &stubQuoteService{requestUpdateFn: func(context.Context, string, string) (domain.QuoteUpdate, error) {
+				t.Fatal("service called for repeated Idempotency-Key")
+				return domain.QuoteUpdate{}, nil
+			}}
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/quotes/updates", strings.NewReader(`{"currency_pair":"EUR/MXN"}`))
+			req.Header.Set("Content-Type", "application/json")
+			for _, value := range values {
+				req.Header.Add("Idempotency-Key", value)
+			}
+			rec := httptest.NewRecorder()
+			NewRouter(svc, stubReadiness{}, testLogger()).ServeHTTP(rec, req)
+			var got errorEnvelope
+			if rec.Code != http.StatusBadRequest || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.Error.Code != "INVALID_IDEMPOTENCY_KEY" {
+				t.Fatalf("expected 400 INVALID_IDEMPOTENCY_KEY, got %d %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestRepeatedPairQueryRejected(t *testing.T) {
+	for _, query := range []string{"pair=EUR%2FMXN&pair=EUR%2FMXN", "pair=EUR%2FMXN&pair=USD%2FEUR"} {
+		t.Run(query, func(t *testing.T) {
+			svc := &stubQuoteService{getLatestFn: func(context.Context, string) (domain.LatestQuote, error) {
+				t.Fatal("service called for repeated pair query")
+				return domain.LatestQuote{}, nil
+			}}
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/quotes/latest?"+query, nil)
+			rec := httptest.NewRecorder()
+			NewRouter(svc, stubReadiness{}, testLogger()).ServeHTTP(rec, req)
+			var got errorEnvelope
+			if rec.Code != http.StatusBadRequest || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.Error.Code != "INVALID_CURRENCY_PAIR" {
+				t.Fatalf("expected 400 INVALID_CURRENCY_PAIR, got %d %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+}
+
 func TestRequestLoggingOmitsQueryAndReturnsRequestID(t *testing.T) {
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logs, nil))

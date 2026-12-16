@@ -31,6 +31,7 @@ paths:
           in: header
           required: false
           description: |
+            Send this header at most once. Repeated headers return `400 Bad Request`.
             Retry with the same key and pair to get the original ID, even after the update
             completes or fails. Reusing the key for another pair returns `409 Conflict`.
 
@@ -212,7 +213,7 @@ paths:
         - name: pair
           in: query
           required: true
-          description: Currency pair in BASE/QUOTE order, such as `EUR/MXN`.
+          description: Specify `pair` exactly once in BASE/QUOTE order, such as `EUR/MXN`.
           schema:
             $ref: '#/components/schemas/CurrencyPairInput'
       responses:
@@ -231,7 +232,7 @@ paths:
                 price: '21.4740'
                 updated_at: '2026-12-12T00:00:01.123456Z'
         '400':
-          description: Missing, malformed, or unsupported currency pair
+          description: Missing, repeated, malformed, or unsupported currency pair
           headers:
             X-Request-ID:
               $ref: '#/components/headers/RequestID'
