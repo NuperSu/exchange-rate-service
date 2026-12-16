@@ -2,23 +2,35 @@
 
 This Go service fetches bid and ask quotes from [AwesomeAPI](https://docs.awesomeapi.com.br/api-de-moedas) in the background and stores their midpoint as the exchange rate. Request a refresh and use its ID to check the result, or look up the last successful rate by currency pair.
 
-## Run with Docker Compose
+Docker Compose starts both the API and PostgreSQL 19 with no local Go or database install. Running natively requires Go 1.27 and PostgreSQL 19+.
+
+## Quick start
 
 ```sh
 docker compose up --build
 ```
 
-Compose starts PostgreSQL 19 and the API. Enqueueing requires PostgreSQL 19 or later for `ON CONFLICT DO SELECT`. On the first run, Goose creates the tables in an empty database. If several instances start together, a PostgreSQL advisory lock lets one run migrations at a time.
+Compose starts PostgreSQL 19 and the API on `http://localhost:8080`. On the first run, Goose creates the tables in an empty database. If several instances start together, a PostgreSQL advisory lock lets one run migrations at a time.
 
-The service works without an API key. AwesomeAPI caches unauthenticated requests. For authenticated requests, set `AWESOMEAPI_KEY` in your local `.env` file before starting Compose, or export it when running the binary directly. The client sends the key in the [`x-api-key` header](https://docs.awesomeapi.com.br/instrucoes-api-key).
+The service works without an API key, though AwesomeAPI caches unauthenticated quotes. For authenticated requests, set `AWESOMEAPI_KEY` in your local `.env` file before starting Compose, or export it when running the binary directly. The client sends the key in the [`x-api-key` header](https://docs.awesomeapi.com.br/instrucoes-api-key).
 
-Try the API in [Swagger UI](http://localhost:8080/docs). The [OpenAPI spec](api/openapi.yaml) is available at `/openapi.yaml`. Use `/healthz` to check that the process is running and `/readyz` to check the database connection.
+Try the API in [Swagger UI](http://localhost:8080/docs) (loads assets from unpkg) or inspect the embedded [OpenAPI spec](api/openapi.yaml) at `/openapi.yaml`. `make docker-down` stops the stack and keeps the database. `make docker-reset` deletes the database volume.
 
-`make docker-down` stops the stack and keeps the database. `make docker-reset` deletes the database volume.
+## API
 
-## Request a quote
+| Method | Path | Purpose | Success |
+|---|---|---|---|
+| `POST` | `/api/v1/quotes/updates` | Enqueue or reuse an async quote refresh | `202 Accepted` |
+| `GET` | `/api/v1/quotes/updates/{id}` | Check status, price or failure of an update | `200 OK` |
+| `GET` | `/api/v1/quotes/latest?pair=EUR/MXN` | Read the last successful rate for a pair | `200 OK` |
+| `GET` | `/healthz` | Process liveness probe | `200 OK` |
+| `GET` | `/readyz` | PostgreSQL readiness probe | `200 OK` / `503` |
+| `GET` | `/docs` | Swagger UI | `200 OK` |
+| `GET` | `/openapi.yaml` | OpenAPI 3.0.3 specification | `200 OK` |
 
-Use two distinct three-letter ASCII currency codes. The default currencies are USD, EUR and MXN. `EUR/MXN` gives the price of one euro in Mexican pesos.
+Use two distinct three-letter ASCII currency codes. The default currencies are USD, EUR and MXN. `EUR/MXN` gives the price of one euro in Mexican pesos. See [`api/openapi.yaml`](api/openapi.yaml) for strict request validation rules, error codes and full schemas.
+
+Request a refresh.
 
 ```sh
 base=http://localhost:8080
@@ -28,7 +40,7 @@ curl -i "$base/api/v1/quotes/updates" \
   -d '{"currency_pair":"EUR/MXN"}'
 ```
 
-Send only `currency_pair` in the JSON body. The field name is case-sensitive and must appear exactly once. The `202 Accepted` response includes the update ID and a `Location` header. Use `X-Request-ID` to find the request in the server logs.
+The `202 Accepted` response includes the update ID, a `Location` header pointing to the status URL, and an `X-Request-ID` header for server log correlation.
 
 ```json
 {
@@ -39,26 +51,26 @@ Send only `currency_pair` in the JSON body. The field name is case-sensitive and
 }
 ```
 
-Poll the path from your `Location` header while the status is `pending` or `processing`. Replace the example ID with yours.
+Poll the path from the `Location` header while `status` is `pending` or `processing`.
 
 ```sh
 curl "$base/api/v1/quotes/updates/0195a1b2-7c8d-7000-8000-000000000001"
 ```
 
-A completed update includes the midpoint and the UTC time when PostgreSQL recorded the successful update. For example, a bid of `21.4708` and an ask of `21.4772` give a price of `21.4740`.
+A completed update includes the midpoint price and the UTC time when PostgreSQL recorded it. For example, a bid of `21.35680` and an ask of `21.35685` give `21.356825`.
 
 ```json
 {
   "id": "0195a1b2-7c8d-7000-8000-000000000001",
   "currency_pair": "EUR/MXN",
   "status": "completed",
-  "price": "21.4740",
+  "price": "21.356825",
   "updated_at": "2026-12-12T00:00:01.123456Z",
   "created_at": "2026-12-12T00:00:00Z"
 }
 ```
 
-Separate refreshes may return the same price. If the refresh fails, the update has status `failed` and an `error` message.
+If the refresh fails, the same endpoint returns `200 OK` with `"status": "failed"` and `"error": "quote update failed"`.
 
 To read the last successful rate without starting a refresh, query the pair directly.
 
@@ -66,35 +78,73 @@ To read the last successful rate without starting a refresh, query the pair dire
 curl "$base/api/v1/quotes/latest?pair=EUR/MXN"
 ```
 
-Supply `pair` exactly once. Repeating it returns `400 Bad Request`. Until the first successful refresh, this endpoint returns `404`. Subsequent failures leave the last successful rate available.
+```json
+{
+  "id": "0195a1b2-7c8d-7000-8000-000000000001",
+  "currency_pair": "EUR/MXN",
+  "price": "21.356825",
+  "updated_at": "2026-12-12T00:00:01.123456Z"
+}
+```
 
-## Design decisions
+Until the first successful refresh, this endpoint returns `404`. Subsequent failures leave the last successful rate available.
+
+## Architecture
+
+HTTP handlers never call AwesomeAPI. A `POST` writes a job row to PostgreSQL and signals a background worker pool; workers claim due rows, fetch bid and ask quotes, and persist the midpoint back to PostgreSQL.
+
+```mermaid
+flowchart LR
+    Client["Client"] -->|"POST /updates"| API["HTTP API"]
+    Client -->|"GET /updates/{id}, /latest"| API
+    API -->|"enqueue / query"| DB[("PostgreSQL 19")]
+    API -.->|"notify"| Workers["Worker Pool"]
+    Workers -->|"claim (SKIP LOCKED) / save"| DB
+    Workers -->|"fetch bid & ask"| Awesome["AwesomeAPI"]
+```
+
+```text
+cmd/server/                   wiring, signal handling, startup migrations
+internal/transport/http/      chi router, JSON v2 handlers, graceful server drain
+internal/service/             currency-pair and idempotency-key rules, enqueue orchestration
+internal/worker/              background pool, notify/poll drain loop, exponential backoff
+internal/provider/            AwesomeAPI client and exact decimal midpoint calculation
+internal/repository/postgres/ pgx pool, Goose advisory-locked migrations, SQL queue and history
+internal/domain/              core types, currency parsing, sentinel errors, price formatting
+internal/config/              environment loading and cross-field timeout validation
+migrations/                   embedded Goose SQL schema
+api/                          embedded OpenAPI 3.0.3 spec and Swagger UI HTML
+```
+
+## Design decisions and tradeoffs
+
+### PostgreSQL queue and worker leases
+
+The `quote_updates` table holds both the job queue and the quote history. Workers claim due rows in `available_at`, `created_at`, `id` order with `FOR UPDATE SKIP LOCKED`, and one `available_at` column handles both retry backoff and processing lease expiry using PostgreSQL's clock. Each claim increments `attempts`, and terminal or retry updates guard on `status = 'processing' AND attempts = $n`, so a worker whose lease expired cannot overwrite a newer result. After creating a job, the service sends a non-blocking notification on a channel; periodic polling catches missed wakeups, due retries and restarts.
+
+Keeping the queue in PostgreSQL avoids running a separate broker and makes state transitions atomic. The tradeoffs are periodic polling overhead, at-least-once fetching if a worker crashes between an upstream call and the database write, and an unbounded history table because updates and idempotency keys are not pruned automatically.
 
 ### Idempotency and in-flight deduplication
 
-If a request times out or the connection drops, retry with the same `Idempotency-Key` and pair. You get the original update ID even after the job completes or fails. Reusing the key for a different pair returns `409 Conflict`. Send the optional header at most once. Repeated headers return `400 Bad Request`, even if their values match. The key must be valid UTF-8 and fit in 128 bytes after trimming whitespace.
+Retrying a request with the same `Idempotency-Key` and currency pair returns the original update ID even after the job completes or fails; reusing a key for a different pair returns `409 Conflict`. Independently, a partial unique index allows only one `pending` or `processing` job per pair, so concurrent requests without the same key share the active refresh. Both paths use PostgreSQL 19's `ON CONFLICT DO SELECT` for single-statement get-or-create (wrapped in a transaction when binding a new key so a losing race rolls back any provisional job).
 
-A partial unique index allows one pending or processing job per pair. A request with a new key or no key shares that job if it exists. Once the job finishes, use a new key or omit the header to start another refresh.
+This keeps duplicate upstream traffic off AwesomeAPI, but has two tradeoffs. First, a `POST` that joins a job already in `processing` can receive a rate fetched moments before that request arrived. Second, `ON CONFLICT DO SELECT` requires PostgreSQL 19+ for native runs (Docker Compose handles this automatically).
 
-### At-least-once processing
+### Exact midpoints and latest-quote ordering
 
-The `quote_updates` table holds both the queue and the quote history. Without an idempotency key, one SQL statement creates or reuses an active job. For a new key, a transaction saves the job and its key mapping together. If a concurrent request binds the key to a different job first, the losing transaction rolls back and the service checks the winning job’s pair.
+The AwesomeAPI client checks that both currency codes match the request, both prices are positive and `bid <= ask`, then computes `(bid + ask) × 0.5` with `shopspring/decimal`. Only the midpoint is stored in PostgreSQL `NUMERIC`, and the API returns it as a decimal string that preserves the greater of the two input scales plus one extra decimal place when the exact midpoint needs it.
 
-After creating a job, the service signals a worker through a channel buffered to the worker count. Each worker keeps claiming jobs until none are due. A claim has a five-second timeout. If it times out, the worker tries again on the next notification or poll. Polling also catches missed notifications and picks up jobs after a restart.
+PostgreSQL sets `fetched_at` with `clock_timestamp()` in the same statement that saves the price, so every worker orders latest quotes against one clock. The API exposes that timestamp as `updated_at`. Ties break on the larger UUIDv7 `id`, backed by a partial index on completed rows.
 
-Workers select due jobs in `available_at`, `created_at`, then `id` order and use `FOR UPDATE SKIP LOCKED` to claim different jobs without waiting on each other. PostgreSQL uses its own clock to set `available_at` for retries and lease expiry. Completed and failed jobs have a null `available_at` and stay out of the queue index. If a worker crashes after fetching a rate but before saving it, another worker can repeat the fetch once the lease expires. Each claim increments the attempt number. Only the current attempt can complete, reschedule or fail the job.
+### Failure handling and graceful shutdown
 
-Workers retry temporary failures with exponential backoff. Interrupted attempts count toward `WORKER_MAX_ATTEMPTS`.
+Temporary provider failures (timeouts, network errors, HTTP 408, 429 and 5xx) retry with exponential backoff up to `WORKER_MAX_ATTEMPTS`, while permanent errors fail immediately. The service stores the detailed failure reason in `quote_updates.error_message` and structured logs, but returns a generic `"quote update failed"` to API clients so upstream details do not leak. As a tradeoff, clients polling a failed update cannot tell an unsupported pair from a provider outage without checking logs or the database.
 
-### Latest quote and decimal precision
+On `SIGINT` or `SIGTERM`, workers stop claiming new jobs and receive a five-second window to save an in-flight result or release the job for retry while active HTTP requests finish. Interrupted attempts count toward `WORKER_MAX_ATTEMPTS`. At `SHUTDOWN_TIMEOUT`, the server closes remaining connections and cancels their database work.
 
-The client checks that both currencies match the request, both prices are positive and the bid does not exceed the ask. It calculates `(bid + ask) × 0.5` with `shopspring/decimal`. Only the midpoint is stored as PostgreSQL `NUMERIC`. The API returns a decimal string that preserves the greater of the two input scales, with one extra decimal place if needed for the exact midpoint.
+## Local development and configuration
 
-PostgreSQL sets `fetched_at` with `clock_timestamp()` in the same statement that saves the price. All workers use this shared clock for latest-quote ordering. The API exposes the timestamp as `updated_at`. A partial index on completed rows helps PostgreSQL find the most recent quote for a pair. If two timestamps match, the larger update ID wins. The service keeps updates and idempotency keys indefinitely, so the index grows with the history.
-
-## Local development
-
-With Go 1.27 installed, you can run the API on the host and PostgreSQL in Docker.
+With Go 1.27 installed, you can run PostgreSQL 19 in Docker and the API on the host.
 
 ```sh
 docker compose up -d --wait postgres
@@ -102,15 +152,27 @@ make build
 ./bin/exchange-rate-service
 ```
 
-See [`.env.example`](.env.example) for the defaults. Compose reads `.env` and builds the database URL from `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB`. It publishes PostgreSQL on `127.0.0.1:5432` and the API on port `8080`. Override the host ports with `POSTGRES_PORT` and `HTTP_PORT`.
+Compose reads `.env` and builds `DATABASE_URL` from `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB`, publishing PostgreSQL on `127.0.0.1:5432` and the API on port `8080` (`POSTGRES_PORT` and `HTTP_PORT` override the host ports). The native binary reads environment variables directly from your shell.
 
-The binary reads environment variables from your shell. Set `LOG_LEVEL` to a standard Go log level such as `debug`, `info`, `warn` or `error`. Export `DATABASE_URL` and `HTTP_ADDR` there if you need to override the defaults.
+See [`.env.example`](.env.example) for the full list of variables and defaults. The settings you are most likely to change are listed below.
 
-The server uses the shorter of `HTTP_READ_TIMEOUT` and `HTTP_REQUEST_TIMEOUT` to read the headers and body. Keep `HTTP_REQUEST_TIMEOUT` below `HTTP_WRITE_TIMEOUT` so the server has time to return HTTP 503 if a body read or database wait times out.
+| Variable | Default | Notes |
+|---|---|---|
+| `DATABASE_URL` | `postgres://postgres:postgres@localhost:5432/quotes?sslmode=disable` | Used by native runs |
+| `HTTP_ADDR` | `:8080` | Bind address for native runs (`HTTP_PORT` sets the Compose host port) |
+| `LOG_LEVEL` | `info` | Standard Go `slog` level: `debug`, `info`, `warn` or `error` |
+| `SUPPORTED_CURRENCIES` | `USD,EUR,MXN` | Comma-separated, at least two distinct three-letter ASCII codes |
+| `WORKER_COUNT` | `1` | Concurrent background workers |
+| `WORKER_LEASE_DURATION` | `30s` | Lease before another worker can reclaim a stalled job |
+| `WORKER_MAX_ATTEMPTS` | `3` | Total attempts per update, including interrupted ones |
+| `AWESOMEAPI_TIMEOUT` | `10s` | Per-request timeout for AwesomeAPI |
+| `AWESOMEAPI_KEY` | *(empty)* | Optional; removes AwesomeAPI caching when set |
 
-`WORKER_LEASE_DURATION` must exceed `AWESOMEAPI_TIMEOUT` by more than five seconds to allow time for database writes.
+Startup config validation enforces three timeout relationships:
 
-Set `SHUTDOWN_TIMEOUT` to at least five seconds. During shutdown, workers have five seconds to save a result or release a job for retry while active HTTP requests finish. At the deadline, the server closes remaining connections and cancels their database work.
+- `HTTP_REQUEST_TIMEOUT < HTTP_WRITE_TIMEOUT` so the server can still return `503` if a body read or database wait times out (`ReadTimeout` is capped at `min(HTTP_READ_TIMEOUT, HTTP_REQUEST_TIMEOUT)`).
+- `WORKER_LEASE_DURATION > AWESOMEAPI_TIMEOUT + 5s` to leave room for database writes after an upstream timeout.
+- `SHUTDOWN_TIMEOUT >= 5s` to cover the five-second worker persistence window during graceful shutdown.
 
 ## Tests
 
@@ -120,9 +182,9 @@ make test-race
 make lint
 ```
 
-`make lint` requires golangci-lint v2. [GitHub Actions](.github/workflows/ci.yml) also builds the server and tests it against PostgreSQL 19.
+`make lint` requires golangci-lint v2. [GitHub Actions](.github/workflows/ci.yml) runs build, vet, race tests, PostgreSQL 19 integration tests and lint on pushes and pull requests.
 
-Use a disposable database that allows schema creation. Each integration test creates and drops its own schema. With the default Compose credentials, create `quotes_test` once.
+Integration tests require a disposable database that allows schema creation; each test creates and drops its own schema. With the default Compose credentials, create `quotes_test` once and run the suite.
 
 ```sh
 docker compose up -d --wait postgres
