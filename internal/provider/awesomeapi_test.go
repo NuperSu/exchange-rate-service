@@ -83,7 +83,6 @@ func TestAwesomeAPIErrors(t *testing.T) {
 		{"invalid key", 401, "", false},
 		{"unknown pair", 404, "", false},
 		{"malformed", 200, "{bad", false},
-		{"oversized", 200, strings.Repeat(" ", maxAwesomeResponseBytes+1), false},
 		{"wrong key", 200, `{"USDMXN":{"code":"EUR","codein":"MXN","bid":"1","ask":"2"}}`, false},
 		{"wrong base", 200, `{"EURMXN":{"code":"USD","codein":"MXN","bid":"1","ask":"2"}}`, false},
 		{"wrong quote", 200, `{"EURMXN":{"code":"EUR","codein":"USD","bid":"1","ask":"2"}}`, false},
@@ -98,6 +97,34 @@ func TestAwesomeAPIErrors(t *testing.T) {
 			_, err := NewAwesomeAPIClient(srv.URL, time.Second, "").GetRate(t.Context(), pair)
 			if err == nil || IsTemporary(err) != tc.temporary {
 				t.Fatalf("err = %v, want temporary = %v", err, tc.temporary)
+			}
+		})
+	}
+}
+
+func TestAwesomeAPIResponseSizeLimit(t *testing.T) {
+	const quote = `{"EURMXN":{"code":"EUR","codein":"MXN","bid":"1","ask":"2"}}`
+	atLimit := quote + strings.Repeat(" ", maxAwesomeResponseBytes-len(quote))
+	for _, tc := range []struct {
+		name, body string
+		wantError  bool
+	}{
+		{"at limit", atLimit, false},
+		{"one byte over", atLimit + " ", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			client := NewAwesomeAPIClient(srv.URL, time.Second, "")
+			_, err := client.GetRate(t.Context(), domain.CurrencyPair{Base: "EUR", Quote: "MXN"})
+			if tc.wantError {
+				if err == nil || IsTemporary(err) {
+					t.Fatalf("expected permanent size error, got %v", err)
+				}
+			} else if err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

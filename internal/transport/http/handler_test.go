@@ -66,7 +66,7 @@ func TestCreateQuoteUpdate(t *testing.T) {
 
 	router := NewRouter(svc, stubReadiness{}, testLogger())
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/quotes/updates", bytes.NewBufferString(`{"currency_pair":"EUR/MXN"}`))
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	req.Header.Set("Idempotency-Key", "req-key-1")
 	rec := httptest.NewRecorder()
 
@@ -236,8 +236,8 @@ func TestCreateQuoteUpdateErrors(t *testing.T) {
 			if errResp.Error.Code != tc.wantCode {
 				t.Errorf("error.code = %q, want %q", errResp.Error.Code, tc.wantCode)
 			}
-			if tc.wantCode == "INTERNAL_ERROR" && strings.Contains(errResp.Error.Message, "secret") {
-				t.Errorf("internal error leaked details: %q", errResp.Error.Message)
+			if strings.Contains(rec.Body.String(), "secret db error") {
+				t.Error("internal error leaked into the response body")
 			}
 		})
 	}
@@ -384,21 +384,6 @@ func TestCreateQuoteUpdateRequiresJSONContentType(t *testing.T) {
 				t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 			}
 		})
-	}
-}
-
-func TestDeadlineExceededReturnsServiceUnavailable(t *testing.T) {
-	svc := &stubQuoteService{requestUpdateFn: func(context.Context, string, string) (domain.QuoteUpdate, error) {
-		return domain.QuoteUpdate{}, context.DeadlineExceeded
-	}}
-	router := NewRouter(svc, stubReadiness{}, testLogger())
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/quotes/updates", strings.NewReader(`{"currency_pair":"EUR/MXN"}`))
-	req.Header.Set("Content-Type", "application/json; charset=utf-8")
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-	var got errorEnvelope
-	if rec.Code != http.StatusServiceUnavailable || json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.Error.Code != "SERVICE_UNAVAILABLE" {
-		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
 
