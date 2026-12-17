@@ -130,7 +130,7 @@ func TestJobFailures(t *testing.T) {
 		{"reclaim", 4, nil, private, "fail", "maximum attempts exhausted", 0},
 		{"shutdown", 1, private, nil, "retry", stop, 0},
 		{"last shutdown", 3, private, nil, "fail", stop, 0},
-		{"lost lease", 1, nil, domain.ErrLeaseLost, "", "", 0},
+		{"lost lease", 1, nil, errors.Join(private, domain.ErrLeaseLost), "", "", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
@@ -140,12 +140,14 @@ func TestJobFailures(t *testing.T) {
 				f.cancel = cancel
 			}
 			job := domain.ClaimedJob{ID: uuid.New(), Attempts: tc.attempt}
-			f.pool().processJob(ctx, 1, job)
-			if tc.attempt > 3 {
+			pool := f.pool()
+			pool.processJob(ctx, pool.logger, job)
+			if tc.attempt > pool.cfg.MaxAttempts {
 				require.Empty(t, f.calls)
 			} else {
 				require.Len(t, f.calls, 1)
 			}
+			require.Equal(t, tc.fetchErr == nil && len(f.calls) == 1, !f.savedAt.IsZero(), "completion attempted")
 			require.Equal(t, tc.action, f.action)
 			if tc.action != "" {
 				require.Equal(t, job.ID, f.id)
@@ -153,7 +155,6 @@ func TestJobFailures(t *testing.T) {
 			require.Equal(t, tc.message, f.message)
 			require.Equal(t, tc.delay, f.delay)
 			if tc.saveErr != nil && tc.action == "retry" {
-				require.NotZero(t, f.savedAt)
 				require.Equal(t, f.savedAt, f.retryBy)
 			}
 		})

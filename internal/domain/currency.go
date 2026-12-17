@@ -19,24 +19,23 @@ func (p CurrencyPair) String() string {
 
 var currencyCode = regexp.MustCompile(`^[A-Za-z]{3}$`)
 
-func normalizeCurrencyCode(raw string) (string, bool) {
+func normalizeCurrencyCode(raw string) string {
 	code := strings.TrimSpace(raw)
 	// Check ASCII first because uppercasing can turn Unicode letters such as ſ into S.
 	if !currencyCode.MatchString(code) {
-		return "", false
+		return ""
 	}
-	return strings.ToUpper(code), true
+	return strings.ToUpper(code)
 }
 
 // NormalizeCurrencies checks for three ASCII letters per code and returns sorted, unique uppercase codes.
 func NormalizeCurrencies(raw []string) ([]string, error) {
 	normalized := make([]string, len(raw))
 	for i, item := range raw {
-		code, ok := normalizeCurrencyCode(item)
-		if !ok {
+		normalized[i] = normalizeCurrencyCode(item)
+		if normalized[i] == "" {
 			return nil, fmt.Errorf("invalid currency code %q: must be 3 ASCII letters", item)
 		}
-		normalized[i] = code
 	}
 	slices.Sort(normalized)
 	return slices.Compact(normalized), nil
@@ -49,9 +48,8 @@ func ParseCurrencyPair(raw string) (CurrencyPair, error) {
 		return CurrencyPair{}, fmt.Errorf("%w: expected BASE/QUOTE format (e.g., EUR/MXN)", ErrInvalidCurrencyPair)
 	}
 
-	base, baseOK := normalizeCurrencyCode(rawBase)
-	quote, quoteOK := normalizeCurrencyCode(rawQuote)
-	if !baseOK || !quoteOK {
+	base, quote := normalizeCurrencyCode(rawBase), normalizeCurrencyCode(rawQuote)
+	if base == "" || quote == "" {
 		return CurrencyPair{}, fmt.Errorf("%w: currency codes must be 3 ASCII letters", ErrInvalidCurrencyPair)
 	}
 	if base == quote {

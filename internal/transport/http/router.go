@@ -11,6 +11,9 @@ import (
 	"exchange-rate-service/api"
 )
 
+const quotesPath = "/api/v1/quotes"
+const updatesPath = quotesPath + "/updates"
+
 func NewRouter(svc QuoteService, ready ReadinessChecker, logger *slog.Logger) http.Handler {
 	if logger == nil {
 		logger = slog.Default()
@@ -25,11 +28,10 @@ func NewRouter(svc QuoteService, ready ReadinessChecker, logger *slog.Logger) ht
 	r.Get("/openapi.yaml", static("application/yaml", api.OpenAPISpec))
 	r.Get("/docs", static("text/html", api.SwaggerUI))
 
-	r.Route("/api/v1/quotes", func(r chi.Router) {
-		r.Post("/updates", h.createQuoteUpdate)
-		r.Get("/updates/{id}", h.getQuoteByID)
-		r.Get("/latest", h.getLatestQuote)
-	})
+	r.Post(updatesPath, h.createQuoteUpdate)
+	r.Get(updatesPath+"/{id}", h.getQuoteByID)
+	r.Get(quotesPath+"/latest", h.getLatestQuote)
+
 	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {
 		h.writeError(w, http.StatusNotFound, "NOT_FOUND", "resource was not found")
 	})
@@ -52,9 +54,7 @@ func (h *handler) logRequest(next http.Handler) http.Handler {
 		start := time.Now()
 		ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
 		requestID := middleware.GetReqID(r.Context())
-		if requestID != "" {
-			ww.Header().Set("X-Request-ID", requestID)
-		}
+		ww.Header().Set("X-Request-ID", requestID)
 		next.ServeHTTP(ww, r)
 		h.logger.Info("http request", "method", r.Method, "path", r.URL.Path,
 			"status", ww.Status(), "bytes", ww.BytesWritten(), "duration", time.Since(start), "request_id", requestID)

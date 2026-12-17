@@ -84,7 +84,7 @@ func (p *Pool) runWorker(ctx context.Context, workerID int) {
 		job, err := p.store.ClaimNext(claimCtx, p.cfg.LeaseDuration)
 		cancel()
 		if err == nil && job != nil {
-			p.processJob(ctx, workerID, *job)
+			p.processJob(ctx, log, *job)
 			continue
 		}
 		if err != nil && ctx.Err() == nil {
@@ -99,14 +99,14 @@ func (p *Pool) runWorker(ctx context.Context, workerID int) {
 	}
 }
 
-func (p *Pool) processJob(ctx context.Context, workerID int, job domain.ClaimedJob) {
-	log := p.logger.With("worker_id", workerID, "update_id", job.ID.String(),
-		"currency_pair", job.CurrencyPair.String(), "attempt", job.Attempts)
+func (p *Pool) processJob(ctx context.Context, log *slog.Logger, job domain.ClaimedJob) {
+	log = log.With("update_id", job.ID.String(), "currency_pair", job.CurrencyPair.String(), "attempt", job.Attempts)
 
-	// If the last attempt expired, mark the job failed without calling the provider again.
+	// Reclaiming an expired final attempt must not trigger another provider call.
+	exhausted := job.Attempts > p.cfg.MaxAttempts
 	var rate decimal.Decimal
 	var err error
-	if job.Attempts <= p.cfg.MaxAttempts {
+	if !exhausted {
 		rate, err = p.provider.GetRate(ctx, job.CurrencyPair)
 	}
 
@@ -114,42 +114,42 @@ func (p *Pool) processJob(ctx context.Context, workerID int, job domain.ClaimedJ
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), PersistShutdownTimeout)
 	defer cancel()
 
-	fail := func(message string, retry bool) {
-		var saveErr error
-		if retry && job.Attempts < p.cfg.MaxAttempts {
-			var delay time.Duration
-			if ctx.Err() == nil {
-				delay = p.retryDelay(job.Attempts)
-			}
-			saveErr = p.store.ScheduleRetry(persistCtx, job.ID, job.Attempts, delay, message)
-		} else {
-			saveErr = p.store.FailUpdate(persistCtx, job.ID, job.Attempts, message)
-		}
-		if saveErr != nil && !errors.Is(saveErr, domain.ErrLeaseLost) {
-			log.Error("failed to persist job failure", slog.Any("error", saveErr))
-		}
-	}
-
-	if job.Attempts > p.cfg.MaxAttempts {
-		fail("maximum attempts exhausted", false)
-		return
-	}
-	if err != nil {
-		log.Warn("provider request failed", slog.Any("error", err))
+	var message string
+	var retry bool
+	switch {
+	case exhausted:
+		message = "maximum attempts exhausted"
+	case err != nil:
+		log.Warn("provider request failed", "error", err)
 		if ctx.Err() != nil {
-			fail("worker shutting down", true)
+			message, retry = "worker shutting down", true
 		} else {
-			fail("rate provider request failed", provider.IsTemporary(err))
+			message, retry = "rate provider request failed", provider.IsTemporary(err)
 		}
-		return
+	default:
+		err = p.store.CompleteUpdate(persistCtx, job.ID, job.Attempts, rate)
+		if err == nil {
+			log.Info("quote update completed", "price", domain.FormatPrice(rate))
+			return
+		}
+		if errors.Is(err, domain.ErrLeaseLost) {
+			return
+		}
+		log.Error("failed to persist completed quote update", "error", err)
+		message, retry = "could not persist quote update", true
 	}
 
-	err = p.store.CompleteUpdate(persistCtx, job.ID, job.Attempts, rate)
-	if err == nil {
-		log.Info("quote update completed", slog.String("price", domain.FormatPrice(rate)))
-	} else if !errors.Is(err, domain.ErrLeaseLost) {
-		log.Error("failed to persist completed quote update", slog.Any("error", err))
-		fail("could not persist quote update", true)
+	if retry && job.Attempts < p.cfg.MaxAttempts {
+		var delay time.Duration
+		if ctx.Err() == nil {
+			delay = p.retryDelay(job.Attempts)
+		}
+		err = p.store.ScheduleRetry(persistCtx, job.ID, job.Attempts, delay, message)
+	} else {
+		err = p.store.FailUpdate(persistCtx, job.ID, job.Attempts, message)
+	}
+	if err != nil && !errors.Is(err, domain.ErrLeaseLost) {
+		log.Error("failed to persist job failure", "error", err)
 	}
 }
 

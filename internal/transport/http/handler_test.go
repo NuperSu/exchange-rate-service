@@ -77,7 +77,7 @@ func TestQuoteResponses(t *testing.T) {
 	svc := &stubService{update: domain.QuoteUpdate{ID: id, CurrencyPair: domain.CurrencyPair{Base: "EUR", Quote: "MXN"}, Status: domain.StatusPending, CreatedAt: now}}
 	h := NewRouter(svc, nil, testLogger())
 	path := updates + "/" + id.String()
-	rec := serve(t, h, post(validBody, "application/json; charset=utf-8", "req-key-1"), 202)
+	rec := serve(t, h, post(validBody, "Application/JSON; charset=utf-8", "req-key-1"), 202)
 	require.Equal(t, path, rec.Header().Get("Location"))
 	require.Equal(t, "EUR/MXN", svc.pair)
 	require.Equal(t, "req-key-1", svc.key)
@@ -127,7 +127,7 @@ func TestRequestErrors(t *testing.T) {
 	for _, body := range []string{padding + validBody, validBody + padding} {
 		check(post(body, "application/json"), 413, "PAYLOAD_TOO_LARGE")
 	}
-	for _, typ := range []string{"", "text/plain"} {
+	for _, typ := range []string{"", "text/plain", "application/json; charset"} {
 		check(post(validBody, typ), 415, "UNSUPPORTED_MEDIA_TYPE")
 	}
 	for _, second := range []string{"same", "different"} {

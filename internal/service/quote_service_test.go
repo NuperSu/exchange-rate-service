@@ -45,9 +45,10 @@ func TestQuoteService(t *testing.T) {
 	db.created = false
 	_, err = svc.RequestUpdate(ctx, "EUR/MXN", key)
 	require.NoError(t, err)
-	db.err = errors.New("enqueue failed")
-	_, err = svc.RequestUpdate(ctx, "EUR/MXN", key)
+	db.created, db.err = true, errors.New("enqueue failed")
+	got, err = svc.RequestUpdate(ctx, "EUR/MXN", key)
 	require.ErrorIs(t, err, db.err)
+	require.Zero(t, got)
 	require.Equal(t, 1, db.notifications)
 
 	_, err = svc.RequestUpdate(ctx, "GBP/MXN", "")

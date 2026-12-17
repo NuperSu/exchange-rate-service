@@ -21,9 +21,7 @@ type QuoteStore interface {
 	GetLatestByPair(ctx context.Context, pair domain.CurrencyPair) (domain.LatestQuote, error)
 }
 
-type JobNotifier interface {
-	Notify()
-}
+type JobNotifier interface{ Notify() }
 
 type QuoteService struct {
 	store     QuoteStore
@@ -71,14 +69,13 @@ func (s *QuoteService) GetLatestQuote(ctx context.Context, rawPair string) (doma
 }
 
 func sanitizeIdempotencyKey(raw string) (string, error) {
-	if !utf8.ValidString(raw) {
-		return "", fmt.Errorf("%w: value must be valid UTF-8", domain.ErrInvalidIdempotencyKey)
-	}
 	key := strings.TrimSpace(raw)
-	if len(key) > maxIdempotencyKeyLen {
+	switch {
+	case !utf8.ValidString(raw):
+		return "", fmt.Errorf("%w: value must be valid UTF-8", domain.ErrInvalidIdempotencyKey)
+	case len(key) > maxIdempotencyKeyLen:
 		return "", fmt.Errorf("%w: length exceeds %d bytes", domain.ErrInvalidIdempotencyKey, maxIdempotencyKeyLen)
-	}
-	if strings.ContainsFunc(key, unicode.IsControl) {
+	case strings.ContainsFunc(key, unicode.IsControl):
 		return "", fmt.Errorf("%w: control characters are not allowed", domain.ErrInvalidIdempotencyKey)
 	}
 	return key, nil

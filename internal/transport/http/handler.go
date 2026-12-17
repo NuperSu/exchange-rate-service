@@ -71,7 +71,7 @@ func (h *handler) createQuoteUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || !strings.EqualFold(mediaType, "application/json") {
+	if err != nil || mediaType != "application/json" {
 		h.writeError(w, http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", "Content-Type must be application/json")
 		return
 	}
@@ -106,15 +106,30 @@ func (h *handler) getQuoteByID(w http.ResponseWriter, r *http.Request) {
 	h.writeUpdate(w, http.StatusOK, update, err)
 }
 
-func (h *handler) writeUpdate(w http.ResponseWriter, status int, update domain.QuoteUpdate, err error) {
+func (h *handler) writeUpdate(w http.ResponseWriter, status int, u domain.QuoteUpdate, err error) {
 	if err != nil {
 		h.handleDomainError(w, err)
 		return
 	}
-	if status == http.StatusAccepted {
-		w.Header().Set("Location", "/api/v1/quotes/updates/"+update.ID.String())
+	resp := quoteUpdateResponse{
+		ID:           u.ID.String(),
+		CurrencyPair: u.CurrencyPair.String(),
+		Status:       string(u.Status),
+		CreatedAt:    u.CreatedAt.UTC().Format(time.RFC3339Nano),
 	}
-	h.writeJSON(w, status, toQuoteUpdateResponse(update))
+	if u.Price != nil {
+		resp.Price = domain.FormatPrice(*u.Price)
+	}
+	if u.FetchedAt != nil {
+		resp.FetchedAt = u.FetchedAt.UTC().Format(time.RFC3339Nano)
+	}
+	if u.Status == domain.StatusFailed {
+		resp.Error = "quote update failed"
+	}
+	if status == http.StatusAccepted {
+		w.Header().Set("Location", updatesPath+"/"+resp.ID)
+	}
+	h.writeJSON(w, status, resp)
 }
 
 func (h *handler) getLatestQuote(w http.ResponseWriter, r *http.Request) {
@@ -152,7 +167,7 @@ func (h *handler) readyz(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), readyCheckTimeout)
 		defer cancel()
 		if err := h.ready.Ping(ctx); err != nil {
-			h.logger.Error("readiness check failed", slog.Any("error", err))
+			h.logger.Error("readiness check failed", "error", err)
 			h.writeError(w, http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "database is not reachable")
 			return
 		}
@@ -178,7 +193,7 @@ func (h *handler) handleDomainError(w http.ResponseWriter, err error) {
 	case errors.Is(err, domain.ErrNotFound):
 		h.writeError(w, http.StatusNotFound, "NOT_FOUND", "requested quote was not found")
 	default:
-		h.logger.Error("unhandled server error", slog.Any("error", err))
+		h.logger.Error("unhandled server error", "error", err)
 		h.writeError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "an unexpected error occurred")
 	}
 }
@@ -191,25 +206,6 @@ func (h *handler) writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	if err := json.MarshalWrite(w, payload); err != nil {
-		h.logger.Error("failed to encode json response", slog.Any("error", err))
+		h.logger.Error("failed to encode json response", "error", err)
 	}
-}
-
-func toQuoteUpdateResponse(u domain.QuoteUpdate) quoteUpdateResponse {
-	resp := quoteUpdateResponse{
-		ID:           u.ID.String(),
-		CurrencyPair: u.CurrencyPair.String(),
-		Status:       string(u.Status),
-		CreatedAt:    u.CreatedAt.UTC().Format(time.RFC3339Nano),
-	}
-	if u.Price != nil {
-		resp.Price = domain.FormatPrice(*u.Price)
-	}
-	if u.FetchedAt != nil {
-		resp.FetchedAt = u.FetchedAt.UTC().Format(time.RFC3339Nano)
-	}
-	if u.Status == domain.StatusFailed {
-		resp.Error = "quote update failed"
-	}
-	return resp
 }
