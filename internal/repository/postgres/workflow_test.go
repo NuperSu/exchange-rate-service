@@ -133,12 +133,7 @@ func TestIntegrationConcurrentWorkersClaimDistinctJobs(t *testing.T) {
 		}
 	}
 	require.ElementsMatch(t, pairs, seen)
-	for {
-		var completed int
-		require.NoError(t, dbPool.QueryRow(ctx, "SELECT count(*) FROM quote_updates WHERE status = 'completed'").Scan(&completed))
-		if completed == len(pairs) {
-			break
-		}
+	for scalar[int](t, ctx, dbPool, "SELECT count(*) FROM quote_updates WHERE status = 'completed'") != len(pairs) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	for pair, id := range ids {
@@ -157,11 +152,9 @@ func TestIntegrationHistoricalQuoteAfterAllowlistChange(t *testing.T) {
 	pair := domain.CurrencyPair{Base: "EUR", Quote: "MXN"}
 	job := enqueueAndClaim(t, repo, pair)
 	wantPrice := decimal.RequireFromString("21.4740")
-	var before, after time.Time
-	require.NoError(t, dbPool.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&before))
+	before := scalar[time.Time](t, ctx, dbPool, "SELECT clock_timestamp()")
 	require.NoError(t, repo.CompleteUpdate(ctx, job.ID, job.Attempts, wantPrice))
-
-	require.NoError(t, dbPool.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&after))
+	after := scalar[time.Time](t, ctx, dbPool, "SELECT clock_timestamp()")
 
 	svc := service.NewQuoteService(repo, []string{"USD", "EUR"}, nil)
 

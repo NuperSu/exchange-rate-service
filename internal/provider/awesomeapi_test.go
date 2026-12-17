@@ -45,7 +45,8 @@ func TestAwesomeAPIMidpoint(t *testing.T) {
 		{"crossed", "3", "2", ""},
 		{"large exponent", "1", "1e131072", ""},
 		{"small exponent", "1e-16384", "1", ""},
-		{"midpoint exceeds scale", "1e-16383", "2e-16383", ""},
+		{"exact at scale limit", "1e-10000", "3e-10000", "0." + strings.Repeat("0", 9999) + "2"},
+		{"midpoint exceeds decode scale", "1e-10000", "2e-10000", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := (awesomeQuote{Bid: tc.bid, Ask: tc.ask}).midpoint()

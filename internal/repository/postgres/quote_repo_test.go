@@ -44,9 +44,7 @@ func TestIntegrationIdempotencyKeyReplayAndConflict(t *testing.T) {
 	require.Equal(t, first.ID, enqueue(t, r, eurUSD, "", false).ID)
 	job := claim(t, r, first.ID)
 	require.NoError(t, r.CompleteUpdate(ctx, job.ID, job.Attempts, decimal.RequireFromString("21.45230000")))
-	var available *time.Time
-	require.NoError(t, pool.QueryRow(ctx, "SELECT available_at FROM quote_updates").Scan(&available))
-	require.Nil(t, available)
+	require.Nil(t, scalar[*time.Time](t, ctx, pool, "SELECT available_at FROM quote_updates"))
 	replay := enqueue(t, r, eurUSD, "older", false)
 	require.Equal(t, first.ID, replay.ID)
 	require.Equal(t, domain.StatusCompleted, replay.Status)
@@ -57,9 +55,7 @@ func TestIntegrationIdempotencyKeyReplayAndConflict(t *testing.T) {
 	require.NotEqual(t, first.ID, newer.ID)
 	require.Equal(t, replay, enqueue(t, r, eurUSD, "older", false))
 	require.Equal(t, newer, enqueue(t, r, eurUSD, "", false))
-	var count int
-	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM quote_updates").Scan(&count))
-	require.Equal(t, 2, count)
+	require.Equal(t, 2, scalar[int](t, ctx, pool, "SELECT count(*) FROM quote_updates"))
 }
 
 func TestIntegrationFailedRefreshPreservesLatest(t *testing.T) {
@@ -127,9 +123,7 @@ func TestIntegrationConcurrentStartupMigrations(t *testing.T) {
 	for range cap(errs) {
 		require.NoError(t, <-errs)
 	}
-	var versions int
-	require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM goose_db_version WHERE version_id=1 AND is_applied").Scan(&versions))
-	require.Equal(t, 1, versions)
+	require.Equal(t, 1, scalar[int](t, ctx, pool, "SELECT count(*) FROM goose_db_version WHERE version_id=1 AND is_applied"))
 	enqueue(t, NewQuoteRepository(pool), eurUSD, "startup", true)
 }
 
@@ -189,20 +183,17 @@ func TestIntegrationConcurrentEnqueue(t *testing.T) {
 			}
 			require.Equal(t, tc.conflicts, conflicts)
 			require.Equal(t, 1, created)
-			var stored uuid.UUID
-			var jobs, keys int
-			require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM quote_updates").Scan(&jobs))
-			require.Equal(t, 1, jobs)
-			require.NoError(t, pool.QueryRow(ctx, "SELECT id FROM quote_updates").Scan(&stored))
+			require.Equal(t, 1, scalar[int](t, ctx, pool, "SELECT count(*) FROM quote_updates"))
+			stored := scalar[uuid.UUID](t, ctx, pool, "SELECT id FROM quote_updates")
 			for _, id := range ids {
 				require.Equal(t, stored, id)
 			}
-			if tc.key != "" {
-				var mapped uuid.UUID
-				require.NoError(t, pool.QueryRow(ctx, "SELECT count(*) FROM idempotency_keys").Scan(&keys))
+			keys := scalar[int](t, ctx, pool, "SELECT count(*) FROM idempotency_keys")
+			if tc.key == "" {
+				require.Zero(t, keys)
+			} else {
 				require.Equal(t, 1, keys)
-				require.NoError(t, pool.QueryRow(ctx, "SELECT update_id FROM idempotency_keys WHERE key=$1", tc.key).Scan(&mapped))
-				require.Equal(t, stored, mapped)
+				require.Equal(t, stored, scalar[uuid.UUID](t, ctx, pool, "SELECT update_id FROM idempotency_keys WHERE key=$1", tc.key))
 			}
 		})
 	}
@@ -220,9 +211,7 @@ func TestIntegrationActivePairUniqueConstraint(t *testing.T) {
 	}
 	job := claim(t, r, u.ID)
 	require.NoError(t, r.FailUpdate(ctx, job.ID, job.Attempts, "failed"))
-	var available *time.Time
-	require.NoError(t, pool.QueryRow(ctx, "SELECT available_at FROM quote_updates").Scan(&available))
-	require.Nil(t, available)
+	require.Nil(t, scalar[*time.Time](t, ctx, pool, "SELECT available_at FROM quote_updates"))
 	require.NotEqual(t, u.ID, enqueue(t, r, eurUSD, "", true).ID)
 }
 
@@ -286,6 +275,10 @@ func TestIntegrationOperationErrors(t *testing.T) {
 	check("enqueue quote update", err)
 	_, err = repo.GetUpdateByID(ctx, id)
 	check("get quote update by id", err)
+	_, err = repo.GetLatestByPair(ctx, eurUSD)
+	check("get latest quote", err)
+	_, err = repo.ClaimNext(ctx, time.Minute)
+	check("claim next job", err)
 	check("complete update", repo.CompleteUpdate(ctx, id, 1, decimal.NewFromInt(1)))
 	check("schedule retry", repo.ScheduleRetry(ctx, id, 1, time.Second, "temporary"))
 	check("fail update", repo.FailUpdate(ctx, id, 1, "failed"))

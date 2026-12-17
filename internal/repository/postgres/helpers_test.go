@@ -19,7 +19,7 @@ import (
 func setupTestRepo(t *testing.T) (*QuoteRepository, *pgxpool.Pool) {
 	t.Helper()
 	pool := setupTestDatabase(t)
-	require.NoError(t, RunMigrations(context.Background(), pool))
+	require.NoError(t, RunMigrations(t.Context(), pool))
 	return NewQuoteRepository(pool), pool
 }
 
@@ -59,6 +59,13 @@ func setupTestDatabase(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
+func scalar[T any](t *testing.T, ctx context.Context, db queryRower, sql string, args ...any) T {
+	t.Helper()
+	var v T
+	require.NoError(t, db.QueryRow(ctx, sql, args...).Scan(&v))
+	return v
+}
+
 func enqueueAndClaim(t *testing.T, repo *QuoteRepository, pair domain.CurrencyPair) *domain.ClaimedJob {
 	t.Helper()
 	return claim(t, repo, enqueue(t, repo, pair, "", true).ID)
@@ -79,13 +86,11 @@ func receive[T any](t *testing.T, ch <-chan T, timeout time.Duration) T {
 func waitForBlockedQueries(t *testing.T, ctx context.Context, lock pgx.Tx, count int) {
 	t.Helper()
 	for {
-		var blocked int
-		err := lock.QueryRow(ctx, `
+		blocked := scalar[int](t, ctx, lock, `
 			SELECT count(DISTINCT pid)
 			FROM pg_locks
 			WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
-		`).Scan(&blocked)
-		require.NoError(t, err)
+		`)
 		if blocked >= count {
 			return
 		}

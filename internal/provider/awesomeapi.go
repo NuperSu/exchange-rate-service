@@ -108,8 +108,9 @@ func (q awesomeQuote) midpoint() (decimal.Decimal, error) {
 	if atQuoteScale := mid.Truncate(-sum.Exponent()); atQuoteScale.Equal(mid) {
 		return atQuoteScale, nil
 	}
-	if mid.Exponent() < -maxNumericScale {
-		return decimal.Zero, &Error{Message: "midpoint exceeds PostgreSQL numeric scale"}
+	// A stored price must also fit decimal.Scan when we read price::text back.
+	if int(mid.Exponent()) < -min(maxNumericScale, decimal.MaxDecodeExponent) {
+		return decimal.Zero, &Error{Message: "midpoint exceeds supported decimal scale"}
 	}
 	return mid, nil
 }

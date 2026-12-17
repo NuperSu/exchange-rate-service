@@ -40,9 +40,7 @@ func NewPool(ctx context.Context, databaseURL string, maxConns, minConns int32) 
 
 func RunMigrations(ctx context.Context, pool *pgxpool.Pool) error {
 	sqlDB := stdlib.OpenDB(*pool.Config().ConnConfig)
-	defer func() {
-		_ = sqlDB.Close()
-	}()
+	defer func() { _ = sqlDB.Close() }()
 
 	locker, err := lock.NewPostgresSessionLocker(lock.WithLockTimeout(1, 60))
 	if err != nil {

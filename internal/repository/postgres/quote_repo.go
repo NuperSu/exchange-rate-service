@@ -32,12 +32,9 @@ func (r *QuoteRepository) EnqueueUpdate(ctx context.Context, pair domain.Currenc
 	}
 
 	const lookup = selectUpdate + `WHERE id = (SELECT update_id FROM idempotency_keys WHERE key = $1)`
-	existing, err := scanQuoteUpdate(r.pool.QueryRow(ctx, lookup, key))
-	if err == nil {
-		return replay(existing, pair, nil)
-	}
+	existing, err := scanQuoteUpdate("lookup idempotency key", r.pool.QueryRow(ctx, lookup, key))
 	if !errors.Is(err, pgx.ErrNoRows) {
-		return domain.QuoteUpdate{}, false, fmt.Errorf("lookup idempotency key: %w", err)
+		return replay(existing, pair, err)
 	}
 
 	// Bind the key in the same transaction as the provisional job.
@@ -77,14 +74,11 @@ func replay(u domain.QuoteUpdate, pair domain.CurrencyPair, err error) (domain.Q
 }
 
 func (r *QuoteRepository) GetUpdateByID(ctx context.Context, id uuid.UUID) (domain.QuoteUpdate, error) {
-	u, err := scanQuoteUpdate(r.pool.QueryRow(ctx, selectUpdate+"WHERE id = $1", id))
+	u, err := scanQuoteUpdate("get quote update by id", r.pool.QueryRow(ctx, selectUpdate+"WHERE id = $1", id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.QuoteUpdate{}, domain.ErrNotFound
 	}
-	if err != nil {
-		return domain.QuoteUpdate{}, fmt.Errorf("get quote update by id: %w", err)
-	}
-	return u, nil
+	return u, err
 }
 
 func (r *QuoteRepository) GetLatestByPair(ctx context.Context, pair domain.CurrencyPair) (domain.LatestQuote, error) {
@@ -193,24 +187,21 @@ func enqueueOrReuse(ctx context.Context, db queryRower, pair string) (domain.Quo
 	if err != nil {
 		return domain.QuoteUpdate{}, false, fmt.Errorf("generate update ID: %w", err)
 	}
-	update, err := scanQuoteUpdate(db.QueryRow(ctx, query, id, pair))
-	if err != nil {
-		return domain.QuoteUpdate{}, false, fmt.Errorf("enqueue quote update: %w", err)
-	}
+	update, err := scanQuoteUpdate("enqueue quote update", db.QueryRow(ctx, query, id, pair))
 	// DO SELECT returns the existing job on conflict. Only a new job has our generated ID.
-	return update, update.ID == id, nil
+	return update, err == nil && update.ID == id, err
 }
 
-func scanQuoteUpdate(row pgx.Row) (domain.QuoteUpdate, error) {
+func scanQuoteUpdate(op string, row pgx.Row) (domain.QuoteUpdate, error) {
 	var u domain.QuoteUpdate
 	var pair string
 	err := row.Scan(&u.ID, &pair, &u.Status, &u.Price, &u.FetchedAt, &u.CreatedAt)
 	if err != nil {
-		return domain.QuoteUpdate{}, err
+		return domain.QuoteUpdate{}, fmt.Errorf("%s: %w", op, err)
 	}
 	u.CurrencyPair, err = domain.ParseCurrencyPair(pair)
 	if err != nil {
-		return domain.QuoteUpdate{}, fmt.Errorf("parse currency pair %q: %w", pair, err)
+		return domain.QuoteUpdate{}, fmt.Errorf("%s: parse currency pair %q: %w", op, pair, err)
 	}
 	return u, nil
 }

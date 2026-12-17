@@ -64,10 +64,7 @@ func TestIntegrationBlockedEnqueue(t *testing.T) {
 			}
 			require.Eventually(t, func() bool { return pool.Stat().AcquiredConns() == 1 }, time.Second, 5*time.Millisecond)
 			require.NoError(t, lock.Rollback(ctx))
-			var count int
-			if err := pool.QueryRow(ctx, "SELECT count(*) FROM quote_updates").Scan(&count); err != nil || count != 0 {
-				t.Fatalf("updates after cancellation = %d, err = %v", count, err)
-			}
+			require.Zero(t, scalar[int](t, ctx, pool, "SELECT count(*) FROM quote_updates"), "updates after cancellation")
 		})
 	}
 }

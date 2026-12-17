@@ -71,11 +71,10 @@ func TestIntegrationLeaseStartsAfterLockWait(t *testing.T) {
 			done := make(chan error, 1)
 			go func() { done <- write() }()
 			waitForBlockedQueries(t, ctx, lock, 1)
-			var before, until time.Time
-			require.NoError(t, lock.QueryRow(ctx, "SELECT clock_timestamp()").Scan(&before))
+			before := scalar[time.Time](t, ctx, lock, "SELECT clock_timestamp()")
 			require.NoError(t, lock.Rollback(ctx))
 			require.NoError(t, <-done)
-			require.NoError(t, pool.QueryRow(ctx, "SELECT available_at FROM quote_updates WHERE id=$1", u.ID).Scan(&until))
+			until := scalar[time.Time](t, ctx, pool, "SELECT available_at FROM quote_updates WHERE id=$1", u.ID)
 			require.GreaterOrEqual(t, until.Sub(before), delay)
 		})
 	}
