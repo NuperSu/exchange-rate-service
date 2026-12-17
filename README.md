@@ -51,11 +51,7 @@ The `202 Accepted` response includes the update ID, a `Location` header pointing
 }
 ```
 
-Poll the path from the `Location` header while `status` is `pending` or `processing`.
-
-```sh
-curl "$base/api/v1/quotes/updates/0195a1b2-7c8d-7000-8000-000000000001"
-```
+Poll the path from the actual `Location` header while `status` is `pending` or `processing`. Set `update_path` to that header value, then run `curl "$base$update_path"`. The UUIDs below are examples.
 
 A completed update includes the midpoint price and the UTC time when PostgreSQL recorded it. For example, a bid of `21.35680` and an ask of `21.35685` give `21.356825`.
 
@@ -120,7 +116,7 @@ api/                          embedded OpenAPI 3.2.1 spec and Swagger UI HTML
 
 ### PostgreSQL queue and worker leases
 
-The `quote_updates` table holds both the job queue and the quote history. Workers claim due rows in `available_at`, `created_at`, `id` order with `FOR UPDATE SKIP LOCKED`, and one `available_at` column handles both retry backoff and processing lease expiry using PostgreSQL's clock. Each claim increments `attempts`, and terminal or retry updates guard on `status = 'processing' AND attempts = $n`, so a worker whose lease expired cannot overwrite a newer result. After creating a job, the service sends a non-blocking notification on a channel; periodic polling catches missed wakeups, due retries and restarts.
+The `quote_updates` table holds both the job queue and the quote history. Workers claim due rows in `available_at`, `created_at`, `id` order with `FOR UPDATE SKIP LOCKED`, and one `available_at` column handles both retry backoff and processing lease expiry using PostgreSQL's clock. Each claim increments `attempts`, and terminal or retry updates guard on `status = 'processing' AND attempts = $n`, so an older worker cannot overwrite the job after another worker claims it. After creating a job, the service sends a non-blocking notification on a channel; periodic polling catches missed wakeups, due retries and restarts.
 
 Keeping the queue in PostgreSQL avoids running a separate broker and makes state transitions atomic. The tradeoffs are periodic polling overhead, at-least-once fetching if a worker crashes between an upstream call and the database write, and an unbounded history table because updates and idempotency keys are not pruned automatically.
 
@@ -138,7 +134,7 @@ PostgreSQL sets `fetched_at` with `clock_timestamp()` in the same statement that
 
 ### Failure handling and graceful shutdown
 
-Temporary provider failures (timeouts, network errors, HTTP 408, 429 and 5xx) retry with exponential backoff up to `WORKER_MAX_ATTEMPTS`, while permanent errors fail immediately. The service stores the detailed failure reason in `quote_updates.error_message` and structured logs, but returns a generic `"quote update failed"` to API clients so upstream details do not leak. As a tradeoff, clients polling a failed update cannot tell an unsupported pair from a provider outage without checking logs or the database.
+Temporary provider failures (timeouts, network errors, HTTP 408, 429 and 5xx) retry with exponential backoff up to `WORKER_MAX_ATTEMPTS`, while permanent errors fail immediately. The database stores a short failure reason; structured logs carry details. The API returns a generic `"quote update failed"` to API clients so upstream details do not leak. As a tradeoff, clients polling a failed update need logs to distinguish an unsupported pair from a provider outage.
 
 On `SIGINT` or `SIGTERM`, workers stop claiming new jobs and receive a five-second window to save an in-flight result or release the job for retry while active HTTP requests finish. Interrupted attempts count toward `WORKER_MAX_ATTEMPTS`. At `SHUTDOWN_TIMEOUT`, the server closes remaining connections and cancels their database work.
 
@@ -168,7 +164,7 @@ See [`.env.example`](.env.example) for the full list of variables and defaults. 
 | `AWESOMEAPI_TIMEOUT` | `10s` | Per-request timeout for AwesomeAPI |
 | `AWESOMEAPI_KEY` | *(empty)* | Optional; removes AwesomeAPI caching when set |
 
-Startup config validation enforces three timeout relationships:
+Startup validates three timeout relationships:
 
 - `HTTP_REQUEST_TIMEOUT < HTTP_WRITE_TIMEOUT` so the server can still return `503` if a body read or database wait times out (`ReadTimeout` is capped at `min(HTTP_READ_TIMEOUT, HTTP_REQUEST_TIMEOUT)`).
 - `WORKER_LEASE_DURATION > AWESOMEAPI_TIMEOUT + 5s` to leave room for database writes after an upstream timeout.

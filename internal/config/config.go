@@ -85,7 +85,8 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("AWESOMEAPI_BASE_URL must be a valid http or https URL")
 	case c.AwesomeAPITimeout <= 0:
 		return fmt.Errorf("AWESOMEAPI_TIMEOUT must be > 0")
-	case c.Worker.LeaseDuration <= c.AwesomeAPITimeout+worker.PersistShutdownTimeout:
+	case c.Worker.LeaseDuration <= worker.PersistShutdownTimeout ||
+		c.Worker.LeaseDuration-worker.PersistShutdownTimeout <= c.AwesomeAPITimeout:
 		return fmt.Errorf("WORKER_LEASE_DURATION must exceed AWESOMEAPI_TIMEOUT by more than %s", worker.PersistShutdownTimeout)
 	}
 	normalized, err := domain.NormalizeCurrencies(c.SupportedCurrencies)
