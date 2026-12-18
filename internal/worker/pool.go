@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"sync"
 	"time"
 
@@ -156,5 +157,10 @@ func (p *Pool) processJob(ctx context.Context, log *slog.Logger, job domain.Clai
 func (p *Pool) retryDelay(attempt int) time.Duration {
 	// Start at the base delay on attempt one and double up to 64 times the base delay.
 	shift := min(max(attempt, 1)-1, 6)
-	return p.cfg.RetryBaseDelay << shift
+	base := p.cfg.RetryBaseDelay
+	const maxDelay = time.Duration(math.MaxInt64)
+	if base > maxDelay>>shift {
+		return maxDelay
+	}
+	return base << shift
 }

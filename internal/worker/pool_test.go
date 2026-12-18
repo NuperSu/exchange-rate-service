@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -165,5 +166,25 @@ func TestRetryDelay(t *testing.T) {
 	pool := &Pool{cfg: Config{RetryBaseDelay: 2 * time.Second}}
 	for attempt, seconds := range []int{2, 2, 4, 8, 16, 32, 64, 128, 128} {
 		require.Equal(t, time.Duration(seconds)*time.Second, pool.retryDelay(attempt))
+	}
+}
+
+func TestRetryDelayDoesNotOverflow(t *testing.T) {
+	const maxDelay = time.Duration(math.MaxInt64)
+	for _, tc := range []struct {
+		name    string
+		base    time.Duration
+		attempt int
+		want    time.Duration
+	}{
+		{"largest safe base for 64x", maxDelay >> 6, 7, (maxDelay >> 6) << 6},
+		{"negative wrap", (maxDelay >> 6) + 1, 7, maxDelay},
+		{"zero wrap", (maxDelay >> 1) + 1, 3, maxDelay},
+		{"first attempt unchanged", maxDelay, 1, maxDelay},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := &Pool{cfg: Config{RetryBaseDelay: tc.base}}
+			require.Equal(t, tc.want, pool.retryDelay(tc.attempt))
+		})
 	}
 }
