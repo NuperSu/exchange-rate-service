@@ -312,3 +312,102 @@ func TestIntegrationOperationErrors(t *testing.T) {
 	_, err = repo.GetUpdateByID(t.Context(), id)
 	require.ErrorIs(t, err, domain.ErrNotFound)
 }
+
+func TestIntegrationCanceledKeyBindRollsBackAndReleasesPool(t *testing.T) {
+	_, pool := setupTestRepo(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	small, err := NewPool(ctx, pool.Config().ConnString(), 1, 0)
+	require.NoError(t, err)
+	t.Cleanup(small.Close)
+	repo := NewQuoteRepository(small)
+	lock := lockTable(t, ctx, pool, "idempotency_keys")
+	request, cancelRequest := context.WithCancel(ctx)
+	defer cancelRequest()
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := repo.EnqueueUpdate(request, eurUSD, "cancelled")
+		done <- err
+	}()
+
+	// A SELECT is allowed through this lock; only binding the key can be blocked.
+	waitForBlockedQueries(t, ctx, lock, 1)
+	cancelRequest()
+	require.ErrorIs(t, receive(t, done, time.Second), context.Canceled)
+	require.NoError(t, lock.Rollback(ctx))
+	require.Zero(t, scalar[int](t, ctx, pool, "SELECT count(*) FROM quote_updates"))
+	require.Zero(t, scalar[int](t, ctx, pool, "SELECT count(*) FROM idempotency_keys"))
+	// The cancelled transaction must not strand the only connection.
+	id, created, err := repo.EnqueueUpdate(ctx, eurUSD, "cancelled")
+	require.NoError(t, err)
+	require.True(t, created)
+	require.NotEqual(t, uuid.Nil, id)
+}
+
+func TestIntegrationKeyBindCanOverlapCompletion(t *testing.T) {
+	repo, pool := setupTestRepo(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	job := enqueueAndClaim(t, repo, eurUSD)
+	lock := lockTable(t, ctx, pool, "idempotency_keys")
+	type result struct {
+		id      uuid.UUID
+		created bool
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() {
+		id, created, err := repo.EnqueueUpdate(ctx, eurUSD, "during-completion")
+		done <- result{id, created, err}
+	}()
+
+	waitForBlockedQueries(t, ctx, lock, 1)
+	require.NoError(t, repo.CompleteUpdate(ctx, job.ID, job.Attempts, decimal.RequireFromString("21.0000")))
+	require.NoError(t, lock.Rollback(ctx))
+	got := receive(t, done, time.Second)
+	require.NoError(t, got.err)
+	require.False(t, got.created)
+	require.Equal(t, job.ID, got.id)
+	require.Equal(t, job.ID, enqueue(t, repo, eurUSD, "during-completion", false))
+	require.Equal(t, 1, scalar[int](t, ctx, pool, "SELECT count(*) FROM quote_updates"))
+}
+
+func TestIntegrationKeyRaceReplaysTerminalWinnerWithOneConnection(t *testing.T) {
+	repo, pool := setupTestRepo(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	job := enqueueAndClaim(t, repo, eurUSD)
+	require.NoError(t, repo.FailUpdate(ctx, job.ID, job.Attempts, "permanent"))
+	holder, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = holder.Rollback(ctx) }()
+	const key = "race-with-terminal"
+	_, err = holder.Exec(ctx, "INSERT INTO idempotency_keys (key, update_id) VALUES ($1, $2)", key, job.ID)
+	require.NoError(t, err)
+
+	small, err := NewPool(ctx, pool.Config().ConnString(), 1, 0)
+	require.NoError(t, err)
+	t.Cleanup(small.Close)
+	type result struct {
+		id      uuid.UUID
+		created bool
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() {
+		id, created, err := NewQuoteRepository(small).EnqueueUpdate(ctx, eurUSD, key)
+		done <- result{id, created, err}
+	}()
+
+	// The contender cannot see the uncommitted key and makes a provisional job.
+	waitForBlockedQueries(t, ctx, holder, 1)
+	require.NoError(t, holder.Commit(ctx))
+	got := receive(t, done, time.Second)
+	require.NoError(t, got.err)
+	require.False(t, got.created)
+	require.Equal(t, job.ID, got.id)
+	require.Equal(t, 1, scalar[int](t, ctx, pool, "SELECT count(*) FROM quote_updates"))
+}
