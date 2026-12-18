@@ -44,7 +44,7 @@ func TestInvalidSettings(t *testing.T) {
 		"SUPPORTED_CURRENCIES": {"USD", "EUR,UſD", "USD,123"}, "DB_MIN_CONNS": {"11"},
 		"HTTP_READ_TIMEOUT": {"0s"}, "HTTP_REQUEST_TIMEOUT": {"0s", "10s"}, "HTTP_WRITE_TIMEOUT": {"-1s"},
 		"HTTP_IDLE_TIMEOUT": {"0s"}, "SHUTDOWN_TIMEOUT": {"0s", "4s"}, "LOG_LEVEL": {"warning", "debg"},
-		"AWESOMEAPI_BASE_URL": {"not-a-url"}, "AWESOMEAPI_TIMEOUT": {"0s", "9223372036854775807ns"}, "WORKER_LEASE_DURATION": {"0s", "-9223372036854775808ns", "15s"},
+		"AWESOMEAPI_BASE_URL": {"not-a-url", "https://:443", "https://example.test/api?a=b", "https://example.test/api?", "https://example.test/api#anchor", "https://user:pass@example.test"}, "AWESOMEAPI_TIMEOUT": {"0s", "9223372036854775807ns"}, "WORKER_LEASE_DURATION": {"0s", "-9223372036854775808ns", "15s"},
 		"HTTP_ADDR": {" "}, "DATABASE_URL": {" "}, "DB_MAX_CONNS": {"0"}, "WORKER_POLL_INTERVAL": {"0s"},
 	} {
 		for _, value := range values {

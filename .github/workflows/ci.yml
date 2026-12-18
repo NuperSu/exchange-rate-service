@@ -18,7 +18,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U postgres -d quotes_test"
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d quotes_test"
           --health-interval 3s
           --health-timeout 3s
           --health-retries 10
@@ -37,3 +37,19 @@ jobs:
       - uses: golangci/golangci-lint-action@v9
         with:
           version: v2.16.0
+      - name: Smoke-test Docker Compose
+        env:
+          COMPOSE_PROJECT_NAME: exchange-rate-smoke
+          HTTP_PORT: 18080
+          POSTGRES_PORT: 15432
+        run: |
+          docker compose config --quiet
+          docker compose up --build --wait --wait-timeout 60
+          curl --fail --silent --show-error --max-time 5 "http://127.0.0.1:${HTTP_PORT}/healthz"
+          curl --fail --silent --show-error --max-time 5 "http://127.0.0.1:${HTTP_PORT}/readyz"
+      - name: Print Docker Compose logs on failure
+        if: failure()
+        run: docker compose --project-name exchange-rate-smoke logs --no-color
+      - name: Remove Docker Compose smoke stack
+        if: always()
+        run: docker compose --project-name exchange-rate-smoke down --volumes

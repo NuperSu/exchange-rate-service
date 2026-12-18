@@ -81,8 +81,9 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("WORKER_MAX_ATTEMPTS must be >= 1")
 	case c.Worker.RetryBaseDelay <= 0:
 		return fmt.Errorf("WORKER_RETRY_BASE_DELAY must be > 0")
-	case err != nil || (parsedBaseURL.Scheme != "http" && parsedBaseURL.Scheme != "https") || parsedBaseURL.Host == "":
-		return fmt.Errorf("AWESOMEAPI_BASE_URL must be a valid http or https URL")
+	case err != nil || (parsedBaseURL.Scheme != "http" && parsedBaseURL.Scheme != "https") || parsedBaseURL.Hostname() == "" ||
+		parsedBaseURL.User != nil || parsedBaseURL.ForceQuery || parsedBaseURL.RawQuery != "" || strings.Contains(c.AwesomeAPIBaseURL, "#"):
+		return fmt.Errorf("AWESOMEAPI_BASE_URL must be an http or https base URL without credentials, query, or fragment")
 	case c.AwesomeAPITimeout <= 0:
 		return fmt.Errorf("AWESOMEAPI_TIMEOUT must be > 0")
 	case c.Worker.LeaseDuration <= worker.PersistShutdownTimeout ||

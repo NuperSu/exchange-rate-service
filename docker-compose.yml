@@ -10,13 +10,15 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-quotes}"]
+      # The temporary PostgreSQL server during initdb only listens on a Unix socket.
+      test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
       interval: 3s
       timeout: 3s
       retries: 10
 
   app:
-    stop_grace_period: ${SHUTDOWN_TIMEOUT:-15s}
+    # Keep this longer than SHUTDOWN_TIMEOUT so Docker does not interrupt the drain.
+    stop_grace_period: ${COMPOSE_STOP_GRACE_PERIOD:-20s}
     build:
       context: .
       dockerfile: Dockerfile
@@ -32,7 +34,11 @@ services:
       HTTP_IDLE_TIMEOUT:
       SHUTDOWN_TIMEOUT:
       LOG_LEVEL:
-      DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-quotes}?sslmode=disable
+      # pgx reads the credentials separately; no URI-encoding needed.
+      DATABASE_URL: host=postgres sslmode=disable
+      PGUSER: ${POSTGRES_USER:-postgres}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      PGDATABASE: ${POSTGRES_DB:-quotes}
       DB_MAX_CONNS:
       DB_MIN_CONNS:
       SUPPORTED_CURRENCIES:
