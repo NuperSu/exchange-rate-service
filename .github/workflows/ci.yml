@@ -42,6 +42,7 @@ jobs:
           COMPOSE_PROJECT_NAME: exchange-rate-smoke
           HTTP_PORT: 18080
           POSTGRES_PORT: 15432
+          POSTGRES_PASSWORD: local:compose@smoke
         run: |
           docker compose config --quiet
           docker compose up --build --wait --wait-timeout 60
