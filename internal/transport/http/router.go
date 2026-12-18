@@ -3,6 +3,7 @@ package httptransport
 import (
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -14,11 +15,11 @@ import (
 const quotesPath = "/api/v1/quotes"
 const updatesPath = quotesPath + "/updates"
 
-func NewRouter(svc QuoteService, ready ReadinessChecker, logger *slog.Logger) http.Handler {
+func NewRouter(store QuoteStore, supported []string, notify func(), ready ReadinessChecker, logger *slog.Logger) http.Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	h := &handler{svc: svc, ready: ready, logger: logger}
+	h := &handler{store: store, supported: slices.Clone(supported), notify: notify, ready: ready, logger: logger}
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID, h.logRequest, middleware.Recoverer)

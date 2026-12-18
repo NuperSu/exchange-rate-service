@@ -17,7 +17,6 @@ import (
 
 	"exchange-rate-service/internal/domain"
 	"exchange-rate-service/internal/provider"
-	"exchange-rate-service/internal/service"
 	httptransport "exchange-rate-service/internal/transport/http"
 	"exchange-rate-service/internal/worker"
 )
@@ -45,23 +44,22 @@ func TestIntegrationHTTPWorkerRestart(t *testing.T) {
 	}
 	first, stop := start()
 	defer stop()
-	svc := service.NewQuoteService(repo, []string{"IDR", "USD"}, first)
-	router := httptransport.NewRouter(svc, dbPool, nil)
+	router := httptransport.NewRouter(repo, []string{"IDR", "USD"}, first.Notify, dbPool, nil)
 	request := func(method, path, body string, status int) map[string]string {
 		t.Helper()
-		rec := httptest.NewRecorder()
-		req := httptest.NewRequest(method, "/api/v1/quotes/"+path, strings.NewReader(body))
-		if method == http.MethodPost {
-			req.Header.Set("Content-Type", "application/json")
-		}
-		router.ServeHTTP(rec, req)
+		rec := quoteRequest(t, router, method, path, body, status)
 		var result map[string]string
-		if rec.Code != status || json.Unmarshal(rec.Body.Bytes(), &result) != nil {
-			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body.String())
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &result))
+		if method == http.MethodPost {
+			require.NotEmpty(t, result["id"])
+			require.Equal(t, "/api/v1/quotes/updates/"+result["id"], rec.Header().Get("Location"))
 		}
 		return result
 	}
-	id := request("POST", "updates", `{"currency_pair":"IDR/USD"}`, 202)["id"]
+	const update = `{"currency_pair":" idr / usd "}`
+	accepted := request("POST", "updates", update, 202)
+	id := accepted["id"]
+	require.Equal(t, map[string]string{"id": id}, accepted)
 	receive(t, started, 3*time.Second)
 	stop()
 	path := "updates/" + id
@@ -81,6 +79,21 @@ func TestIntegrationHTTPWorkerRestart(t *testing.T) {
 	require.Equal(t, got["price"], latest["price"])
 	require.NotEmpty(t, latest["updated_at"])
 	require.Equal(t, got["updated_at"], latest["updated_at"])
+	require.Equal(t, accepted, request("POST", "updates", update, 202), "replay through HTTP after completion")
+	require.Equal(t, int32(2), calls.Load())
+}
+
+func quoteRequest(t *testing.T, router http.Handler, method, path, body string, status int) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(method, "/api/v1/quotes/"+path, strings.NewReader(body))
+	if method == http.MethodPost {
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", "workflow-quote")
+	}
+	router.ServeHTTP(rec, req)
+	require.Equal(t, status, rec.Code, "%s %s: %s", method, path, rec.Body.String())
+	return rec
 }
 
 type blockingProvider struct {
@@ -116,7 +129,7 @@ func TestIntegrationConcurrentWorkersClaimDistinctJobs(t *testing.T) {
 	ids := map[domain.CurrencyPair]uuid.UUID{}
 	for i, pair := range pairs {
 		prov.rates[pair] = decimal.New(int64(i+10)*10000, -4)
-		ids[pair] = enqueue(t, repo, pair, "", true).ID
+		ids[pair] = enqueue(t, repo, pair, "", true)
 	}
 	const workers = 4
 	pool := worker.NewPool(repo, prov, slog.New(slog.DiscardHandler), worker.Config{
@@ -141,7 +154,7 @@ func TestIntegrationConcurrentWorkersClaimDistinctJobs(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, domain.StatusCompleted, u.Status)
 		require.NotNil(t, u.Price)
-		require.True(t, u.Price.Equal(prov.rates[pair]))
+		require.Equal(t, prov.rates[pair].StringFixed(4), *u.Price)
 	}
 }
 
@@ -156,18 +169,21 @@ func TestIntegrationHistoricalQuoteAfterAllowlistChange(t *testing.T) {
 	require.NoError(t, repo.CompleteUpdate(ctx, job.ID, job.Attempts, wantPrice))
 	after := scalar[time.Time](t, ctx, dbPool, "SELECT clock_timestamp()")
 
-	svc := service.NewQuoteService(repo, []string{"USD", "EUR"}, nil)
-
-	got, err := svc.GetUpdateByID(ctx, job.ID)
+	router := httptransport.NewRouter(repo, []string{"EUR", "USD"}, nil, dbPool, nil)
+	rec := quoteRequest(t, router, "GET", "updates/"+job.ID.String(), "", 200)
+	var got map[string]string
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	require.Equal(t, job.ID.String(), got["id"])
+	require.Equal(t, pair.String(), got["currency_pair"])
+	require.Equal(t, "completed", got["status"])
+	require.Equal(t, wantPrice.StringFixed(4), got["price"])
+	fetchedAt, err := time.Parse(time.RFC3339Nano, got["updated_at"])
 	require.NoError(t, err)
-	require.Equal(t, job.ID, got.ID)
-	require.Equal(t, pair, got.CurrencyPair)
-	require.Equal(t, domain.StatusCompleted, got.Status)
-	require.Equal(t, &wantPrice, got.Price)
-	require.NotNil(t, got.FetchedAt)
-	require.WithinRange(t, *got.FetchedAt, before, after)
-	_, err = svc.RequestUpdate(ctx, "EUR/MXN", "")
-	require.ErrorIs(t, err, domain.ErrUnsupportedCurrency)
-	_, err = svc.GetLatestQuote(ctx, "EUR/MXN")
-	require.ErrorIs(t, err, domain.ErrUnsupportedCurrency)
+	require.WithinRange(t, fetchedAt, before, after)
+
+	post := quoteRequest(t, router, "POST", "updates", `{"currency_pair":"EUR/MXN"}`, 400)
+	latest := quoteRequest(t, router, "GET", "latest?pair=EUR/MXN", "", 400)
+	for _, res := range []*httptest.ResponseRecorder{post, latest} {
+		require.Contains(t, res.Body.String(), `"code":"UNSUPPORTED_CURRENCY"`)
+	}
 }

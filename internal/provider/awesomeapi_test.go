@@ -37,6 +37,7 @@ func TestAwesomeAPIMidpoint(t *testing.T) {
 		{"different scales", "1.2", "1.205", "1.2025"},
 		{"integer prices", "1", "2", "1.5"},
 		{"high precision", "0.12345678901234567890", "0.12345678901234567891", "0.123456789012345678905"},
+		{"scientific notation", "2.500e1", "2.501e1", "25.005"},
 		{"missing bid", "", "1", ""},
 		{"missing ask", "1", "", ""},
 		{"malformed", "1", "bad", ""},
@@ -44,9 +45,9 @@ func TestAwesomeAPIMidpoint(t *testing.T) {
 		{"zero", "0", "2", ""},
 		{"crossed", "3", "2", ""},
 		{"large exponent", "1", "1e131072", ""},
-		{"small exponent", "1e-16384", "1", ""},
-		{"exact at scale limit", "1e-10000", "3e-10000", "0." + strings.Repeat("0", 9999) + "2"},
-		{"midpoint exceeds decode scale", "1e-10000", "2e-10000", ""},
+		{"beyond input scale limit", "1e-10001", "1", ""},
+		{"exact at input scale limit", "1e-10000", "3e-10000", "0." + strings.Repeat("0", 9999) + "2"},
+		{"exact midpoint one place beyond input limit", "1e-10000", "2e-10000", "0." + strings.Repeat("0", 9999) + "15"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := (awesomeQuote{Bid: tc.bid, Ask: tc.ask}).midpoint()
@@ -59,6 +60,14 @@ func TestAwesomeAPIMidpoint(t *testing.T) {
 			require.Equal(t, tc.want, domain.FormatPrice(got))
 		})
 	}
+}
+
+func TestPostgresNumericIntegerDigitLimit(t *testing.T) {
+	atLimit := strings.Repeat("9", maxNumericIntegerDigits)
+	_, ok := parsePrice(atLimit)
+	require.True(t, ok)
+	_, ok = parsePrice(atLimit + "9")
+	require.False(t, ok)
 }
 
 func TestAwesomeAPIResponses(t *testing.T) {

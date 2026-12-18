@@ -39,7 +39,7 @@ func TestIntegrationStaleLeaseCannotWrite(t *testing.T) {
 			stale()
 			latest, err := r.GetLatestByPair(ctx, eurUSD)
 			require.NoError(t, err)
-			require.Equal(t, "0.00005441700", domain.FormatPrice(latest.Price))
+			require.Equal(t, "0.00005441700", latest.Price)
 			current, err := r.GetUpdateByID(ctx, id)
 			require.NoError(t, err)
 			require.Equal(t, domain.StatusCompleted, current.Status)
@@ -63,8 +63,8 @@ func TestIntegrationLeaseStartsAfterLockWait(t *testing.T) {
 			u := enqueue(t, r, eurUSD, "", true)
 			write := func() error { _, err := r.ClaimNext(ctx, delay); return err }
 			if mode == "retry" {
-				job := claim(t, r, u.ID)
-				write = func() error { return r.ScheduleRetry(ctx, u.ID, job.Attempts, delay, "temporary") }
+				job := claim(t, r, u)
+				write = func() error { return r.ScheduleRetry(ctx, u, job.Attempts, delay, "temporary") }
 			}
 			_, err = lock.Exec(ctx, "LOCK TABLE quote_updates IN SHARE MODE")
 			require.NoError(t, err)
@@ -74,7 +74,7 @@ func TestIntegrationLeaseStartsAfterLockWait(t *testing.T) {
 			before := scalar[time.Time](t, ctx, lock, "SELECT clock_timestamp()")
 			require.NoError(t, lock.Rollback(ctx))
 			require.NoError(t, <-done)
-			until := scalar[time.Time](t, ctx, pool, "SELECT available_at FROM quote_updates WHERE id=$1", u.ID)
+			until := scalar[time.Time](t, ctx, pool, "SELECT available_at FROM quote_updates WHERE id=$1", u)
 			require.GreaterOrEqual(t, until.Sub(before), delay)
 		})
 	}
@@ -89,10 +89,10 @@ func TestIntegrationClaimSkipsLockedRow(t *testing.T) {
 	tx, err := pool.Begin(ctx)
 	require.NoError(t, err)
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	_, err = tx.Exec(ctx, "SELECT id FROM quote_updates WHERE id=$1 FOR UPDATE", first.ID)
+	_, err = tx.Exec(ctx, "SELECT id FROM quote_updates WHERE id=$1 FOR UPDATE", first)
 	require.NoError(t, err)
 	job, err := r.ClaimNext(ctx, time.Minute)
 	require.NoError(t, err)
 	require.NotNil(t, job)
-	require.Equal(t, second.ID, job.ID)
+	require.Equal(t, second, job.ID)
 }

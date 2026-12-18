@@ -19,7 +19,7 @@ import (
 var eurUSD = domain.CurrencyPair{Base: "EUR", Quote: "USD"}
 var gbpUSD = domain.CurrencyPair{Base: "GBP", Quote: "USD"}
 
-func enqueue(t *testing.T, r *QuoteRepository, pair domain.CurrencyPair, key string, created bool) domain.QuoteUpdate {
+func enqueue(t *testing.T, r *QuoteRepository, pair domain.CurrencyPair, key string, created bool) uuid.UUID {
 	t.Helper()
 	u, got, err := r.EnqueueUpdate(t.Context(), pair, key)
 	require.NoError(t, err)
@@ -40,19 +40,21 @@ func TestIntegrationIdempotencyKeyReplayAndConflict(t *testing.T) {
 	r, pool := setupTestRepo(t)
 	ctx := t.Context()
 	first := enqueue(t, r, eurUSD, "older", true)
-	require.Equal(t, first.ID, enqueue(t, r, eurUSD, "separate", false).ID)
-	require.Equal(t, first.ID, enqueue(t, r, eurUSD, "", false).ID)
-	job := claim(t, r, first.ID)
+	require.Equal(t, first, enqueue(t, r, eurUSD, "separate", false))
+	require.Equal(t, first, enqueue(t, r, eurUSD, "", false))
+	job := claim(t, r, first)
 	require.NoError(t, r.CompleteUpdate(ctx, job.ID, job.Attempts, decimal.RequireFromString("21.45230000")))
 	require.Nil(t, scalar[*time.Time](t, ctx, pool, "SELECT available_at FROM quote_updates"))
 	replay := enqueue(t, r, eurUSD, "older", false)
-	require.Equal(t, first.ID, replay.ID)
-	require.Equal(t, domain.StatusCompleted, replay.Status)
-	_, _, err := r.EnqueueUpdate(ctx, gbpUSD, "older")
+	require.Equal(t, first, replay)
+	stored, err := r.GetUpdateByID(ctx, replay)
+	require.NoError(t, err)
+	require.Equal(t, domain.StatusCompleted, stored.Status)
+	_, _, err = r.EnqueueUpdate(ctx, gbpUSD, "older")
 	require.ErrorIs(t, err, domain.ErrIdempotencyConflict)
 
 	newer := enqueue(t, r, eurUSD, "newer", true)
-	require.NotEqual(t, first.ID, newer.ID)
+	require.NotEqual(t, first, newer)
 	require.Equal(t, replay, enqueue(t, r, eurUSD, "older", false))
 	require.Equal(t, newer, enqueue(t, r, eurUSD, "", false))
 	require.Equal(t, 2, scalar[int](t, ctx, pool, "SELECT count(*) FROM quote_updates"))
@@ -76,7 +78,7 @@ func TestIntegrationFailedRefreshPreservesLatest(t *testing.T) {
 	require.Equal(t, domain.StatusFailed, failed.Status)
 	require.Nil(t, failed.Price)
 	require.Nil(t, failed.FetchedAt)
-	want := domain.LatestQuote{UpdateID: first.ID, CurrencyPair: eurUSD, Price: price, FetchedAt: *completed.FetchedAt}
+	want := domain.LatestQuote{UpdateID: first.ID, CurrencyPair: eurUSD, Price: domain.FormatPrice(price), FetchedAt: *completed.FetchedAt}
 	latest, err := r.GetLatestByPair(ctx, eurUSD)
 	require.NoError(t, err)
 	require.Equal(t, want, latest)
@@ -92,6 +94,25 @@ func TestIntegrationFailedRefreshPreservesLatest(t *testing.T) {
 	empty, err := r.ClaimNext(ctx, time.Minute)
 	require.NoError(t, err)
 	require.Nil(t, empty)
+}
+
+func TestIntegrationExactPriceTextBeyondDecimalDecodeScale(t *testing.T) {
+	repo, _ := setupTestRepo(t)
+	ctx := t.Context()
+	id := enqueue(t, repo, eurUSD, "exact-price", true)
+	require.Equal(t, uuid.Version(7), id.Version())
+	job := claim(t, repo, id)
+	require.NoError(t, repo.CompleteUpdate(ctx, id, job.Attempts, decimal.New(15, -10_001)))
+
+	want := "0." + strings.Repeat("0", 9_999) + "15"
+	current, err := repo.GetUpdateByID(ctx, id)
+	require.NoError(t, err)
+	require.NotNil(t, current.Price)
+	require.Equal(t, want, *current.Price)
+	latest, err := repo.GetLatestByPair(ctx, eurUSD)
+	require.NoError(t, err)
+	require.Equal(t, want, latest.Price)
+	require.Equal(t, id, enqueue(t, repo, eurUSD, "exact-price", false))
 }
 
 func TestIntegrationEqualFetchedTimeUsesDescendingID(t *testing.T) {
@@ -129,10 +150,15 @@ func TestIntegrationConcurrentStartupMigrations(t *testing.T) {
 
 func TestIntegrationConcurrentEnqueue(t *testing.T) {
 	for _, tc := range []struct {
-		name, key           string
-		requests, conflicts int
+		name      string
+		keys      []string
+		conflicts int
 	}{
-		{"same key", "race", 10, 0}, {"unkeyed", "", 10, 0}, {"cross pair", "conflict", 2, 1},
+		{"same key", []string{"race", "race", "race", "race", "race", "race", "race", "race", "race", "race"}, 0},
+		{"unkeyed", make([]string, 10), 0},
+		{"distinct keys", []string{"a", "b", "c", "d"}, 0},
+		{"mixed", []string{"a", "", "b", "", "a"}, 0},
+		{"cross pair", []string{"conflict", "conflict"}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, pool := setupTestRepo(t)
@@ -143,22 +169,22 @@ func TestIntegrationConcurrentEnqueue(t *testing.T) {
 				created bool
 				err     error
 			}
-			results := make(chan result, tc.requests)
+			results := make(chan result, len(tc.keys))
 			start := make(chan struct{})
 			// For a cross-pair race, hold both provisional jobs at the key insert.
 			var lock pgx.Tx
 			if tc.conflicts > 0 {
 				lock = lockTable(t, ctx, pool, "idempotency_keys")
 			}
-			for i := range tc.requests {
+			for i, key := range tc.keys {
 				pair := eurUSD
 				if lock != nil && i == 1 {
 					pair = gbpUSD
 				}
 				go func() {
 					<-start
-					u, created, err := r.EnqueueUpdate(ctx, pair, tc.key)
-					results <- result{u.ID, created, err}
+					u, created, err := r.EnqueueUpdate(ctx, pair, key)
+					results <- result{u, created, err}
 				}()
 			}
 			close(start)
@@ -168,7 +194,7 @@ func TestIntegrationConcurrentEnqueue(t *testing.T) {
 			}
 			var ids []uuid.UUID
 			created, conflicts := 0, 0
-			for range tc.requests {
+			for range tc.keys {
 				got := <-results
 				if errors.Is(got.err, domain.ErrIdempotencyConflict) {
 					require.False(t, got.created)
@@ -188,13 +214,14 @@ func TestIntegrationConcurrentEnqueue(t *testing.T) {
 			for _, id := range ids {
 				require.Equal(t, stored, id)
 			}
-			keys := scalar[int](t, ctx, pool, "SELECT count(*) FROM idempotency_keys")
-			if tc.key == "" {
-				require.Zero(t, keys)
-			} else {
-				require.Equal(t, 1, keys)
-				require.Equal(t, stored, scalar[uuid.UUID](t, ctx, pool, "SELECT update_id FROM idempotency_keys WHERE key=$1", tc.key))
+			keys := make(map[string]bool)
+			for _, key := range tc.keys {
+				if key != "" && !keys[key] {
+					require.Equal(t, stored, scalar[uuid.UUID](t, ctx, pool, "SELECT update_id FROM idempotency_keys WHERE key=$1", key))
+					keys[key] = true
+				}
 			}
+			require.Equal(t, len(keys), scalar[int](t, ctx, pool, "SELECT count(*) FROM idempotency_keys"))
 		})
 	}
 }
@@ -209,10 +236,10 @@ func TestIntegrationActivePairUniqueConstraint(t *testing.T) {
 		require.ErrorAs(t, err, &pgErr)
 		require.Equal(t, "23505", pgErr.Code)
 	}
-	job := claim(t, r, u.ID)
+	job := claim(t, r, u)
 	require.NoError(t, r.FailUpdate(ctx, job.ID, job.Attempts, "failed"))
 	require.Nil(t, scalar[*time.Time](t, ctx, pool, "SELECT available_at FROM quote_updates"))
-	require.NotEqual(t, u.ID, enqueue(t, r, eurUSD, "", true).ID)
+	require.NotEqual(t, u, enqueue(t, r, eurUSD, "", true))
 }
 
 func TestIntegrationClaimOrdersEligibilityCreationAndID(t *testing.T) {
@@ -248,12 +275,12 @@ func TestIntegrationQuoteConstraints(t *testing.T) {
 		{"valid_error", "status = 'failed', attempts = 1, available_at = NULL"},
 		{"valid_price", "status = 'completed', attempts = 1, available_at = NULL, fetched_at = NOW(), price = 'NaN'"},
 	} {
-		_, err := pool.Exec(ctx, "UPDATE quote_updates SET "+tc.assignment+" WHERE id = $1", job.ID)
+		_, err := pool.Exec(ctx, "UPDATE quote_updates SET "+tc.assignment+" WHERE id = $1", job)
 		if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.ConstraintName != tc.constraint {
 			t.Fatalf("%s: expected %s, got %v", tc.assignment, tc.constraint, err)
 		}
 	}
-	_, err := pool.Exec(ctx, "INSERT INTO idempotency_keys (key, update_id) VALUES (repeat('é', 65), $1)", job.ID)
+	_, err := pool.Exec(ctx, "INSERT INTO idempotency_keys (key, update_id) VALUES (repeat('é', 65), $1)", job)
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); !ok || pgErr.ConstraintName != "valid_key_length" {
 		t.Fatalf("expected byte limit for multibyte key, got %v", err)
 	}

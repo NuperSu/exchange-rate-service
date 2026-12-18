@@ -11,7 +11,6 @@ import (
 	"exchange-rate-service/internal/config"
 	"exchange-rate-service/internal/provider"
 	"exchange-rate-service/internal/repository/postgres"
-	"exchange-rate-service/internal/service"
 	httptransport "exchange-rate-service/internal/transport/http"
 	"exchange-rate-service/internal/worker"
 )
@@ -52,8 +51,7 @@ func run() error {
 
 	workerPool := worker.NewPool(repo, rateProvider, logger, cfg.Worker)
 
-	quoteSvc := service.NewQuoteService(repo, cfg.SupportedCurrencies, workerPool)
-	router := httptransport.NewRouter(quoteSvc, dbPool, logger)
+	router := httptransport.NewRouter(repo, cfg.SupportedCurrencies, workerPool.Notify, dbPool, logger)
 
 	listener, err := net.Listen("tcp", cfg.HTTPAddr)
 	if err != nil {

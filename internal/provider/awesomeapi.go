@@ -17,8 +17,7 @@ import (
 const (
 	maxAwesomeResponseBytes = 1 << 20 // 1 MiB
 
-	// PostgreSQL NUMERIC limits without a declared precision or scale.
-	maxNumericScale         = 16_383
+	// PostgreSQL NUMERIC maximum digits to the left of the decimal point.
 	maxNumericIntegerDigits = 131_072
 )
 
@@ -108,16 +107,12 @@ func (q awesomeQuote) midpoint() (decimal.Decimal, error) {
 	if atQuoteScale := mid.Truncate(-sum.Exponent()); atQuoteScale.Equal(mid) {
 		return atQuoteScale, nil
 	}
-	// A stored price must also fit decimal.Scan when we read price::text back.
-	if int(mid.Exponent()) < -min(maxNumericScale, decimal.MaxDecodeExponent) {
-		return decimal.Zero, &Error{Message: "midpoint exceeds supported decimal scale"}
-	}
 	return mid, nil
 }
 
 func parsePrice(raw string) (decimal.Decimal, bool) {
 	price, err := decimal.NewFromString(raw)
-	// Extreme exponents can cause large allocations when comparing or adding decimals.
-	return price, err == nil && price.IsPositive() && price.Exponent() >= -maxNumericScale &&
+	// NewFromString limits input scale to 10,000. One extra midpoint digit still fits PostgreSQL NUMERIC.
+	return price, err == nil && price.IsPositive() &&
 		int64(price.NumDigits())+int64(price.Exponent()) <= maxNumericIntegerDigits
 }

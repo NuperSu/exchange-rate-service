@@ -68,7 +68,7 @@ func scalar[T any](t *testing.T, ctx context.Context, db queryRower, sql string,
 
 func enqueueAndClaim(t *testing.T, repo *QuoteRepository, pair domain.CurrencyPair) *domain.ClaimedJob {
 	t.Helper()
-	return claim(t, repo, enqueue(t, repo, pair, "", true).ID)
+	return claim(t, repo, enqueue(t, repo, pair, "", true))
 }
 
 func receive[T any](t *testing.T, ch <-chan T, timeout time.Duration) T {

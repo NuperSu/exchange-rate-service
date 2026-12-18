@@ -14,9 +14,6 @@ import (
 	"exchange-rate-service/internal/domain"
 )
 
-const quoteUpdateColumns = `id, currency_pair, status, price::text, fetched_at, created_at`
-const selectUpdate = `SELECT ` + quoteUpdateColumns + ` FROM quote_updates `
-
 type QuoteRepository struct {
 	pool *pgxpool.Pool
 }
@@ -26,59 +23,78 @@ func NewQuoteRepository(pool *pgxpool.Pool) *QuoteRepository {
 }
 
 // EnqueueUpdate returns true only for a newly created job.
-func (r *QuoteRepository) EnqueueUpdate(ctx context.Context, pair domain.CurrencyPair, key string) (domain.QuoteUpdate, bool, error) {
+func (r *QuoteRepository) EnqueueUpdate(ctx context.Context, pair domain.CurrencyPair, key string) (uuid.UUID, bool, error) {
 	if key == "" {
 		return enqueueOrReuse(ctx, r.pool, pair.String())
 	}
 
-	const lookup = selectUpdate + `WHERE id = (SELECT update_id FROM idempotency_keys WHERE key = $1)`
-	existing, err := scanQuoteUpdate("lookup idempotency key", r.pool.QueryRow(ctx, lookup, key))
+	id, err := r.lookupKey(ctx, key, pair)
 	if !errors.Is(err, pgx.ErrNoRows) {
-		return replay(existing, pair, err)
+		return id, false, err
 	}
 
 	// Bind the key in the same transaction as the provisional job.
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
-		return domain.QuoteUpdate{}, false, fmt.Errorf("begin tx: %w", err)
+		return uuid.Nil, false, fmt.Errorf("begin enqueue: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	target, created, err := enqueueOrReuse(ctx, tx, pair.String())
 	if err != nil {
-		return domain.QuoteUpdate{}, false, err
+		return uuid.Nil, false, err
 	}
 	const bind = `
 		INSERT INTO idempotency_keys (key, update_id) VALUES ($1, $2)
 		ON CONFLICT (key) DO SELECT RETURNING update_id`
-	var id uuid.UUID
-	if err := tx.QueryRow(ctx, bind, key, target.ID).Scan(&id); err != nil {
-		return domain.QuoteUpdate{}, false, fmt.Errorf("bind idempotency key: %w", err)
+	if err := tx.QueryRow(ctx, bind, key, target).Scan(&id); err != nil {
+		return uuid.Nil, false, fmt.Errorf("bind idempotency key: %w", err)
 	}
-	if id != target.ID {
+	if id != target {
 		// Discard the provisional job and release the connection before reading the winner.
 		_ = tx.Rollback(ctx)
-		winner, err := r.GetUpdateByID(ctx, id)
-		return replay(winner, pair, err)
+		id, err := r.lookupKey(ctx, key, pair)
+		return id, false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return domain.QuoteUpdate{}, false, fmt.Errorf("commit enqueue tx: %w", err)
+		return uuid.Nil, false, fmt.Errorf("commit enqueue: %w", err)
 	}
 	return target, created, nil
 }
 
-func replay(u domain.QuoteUpdate, pair domain.CurrencyPair, err error) (domain.QuoteUpdate, bool, error) {
-	if err == nil && u.CurrencyPair != pair {
-		return domain.QuoteUpdate{}, false, domain.ErrIdempotencyConflict
+func (r *QuoteRepository) lookupKey(ctx context.Context, key string, pair domain.CurrencyPair) (uuid.UUID, error) {
+	const query = `
+		SELECT q.id, q.currency_pair
+		FROM idempotency_keys AS k JOIN quote_updates AS q ON q.id = k.update_id
+		WHERE k.key = $1`
+	var id uuid.UUID
+	var storedPair string
+	if err := r.pool.QueryRow(ctx, query, key).Scan(&id, &storedPair); err != nil {
+		return uuid.Nil, fmt.Errorf("lookup idempotency key: %w", err)
 	}
-	return u, false, err
+	if storedPair != pair.String() {
+		return uuid.Nil, domain.ErrIdempotencyConflict
+	}
+	return id, nil
 }
 
 func (r *QuoteRepository) GetUpdateByID(ctx context.Context, id uuid.UUID) (domain.QuoteUpdate, error) {
-	u, err := scanQuoteUpdate("get quote update by id", r.pool.QueryRow(ctx, selectUpdate+"WHERE id = $1", id))
+	const query = `
+		SELECT currency_pair, status, price::text, fetched_at, created_at
+		FROM quote_updates WHERE id = $1`
+	u := domain.QuoteUpdate{ID: id}
+	var pair string
+	err := r.pool.QueryRow(ctx, query, id).Scan(&pair, &u.Status, &u.Price, &u.FetchedAt, &u.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return domain.QuoteUpdate{}, domain.ErrNotFound
 	}
-	return u, err
+	if err != nil {
+		return domain.QuoteUpdate{}, fmt.Errorf("get quote update by id: %w", err)
+	}
+	u.CurrencyPair, err = domain.ParseCurrencyPair(pair)
+	if err != nil {
+		return domain.QuoteUpdate{}, fmt.Errorf("get quote update by id: parse currency pair %q: %w", pair, err)
+	}
+	return u, nil
 }
 
 func (r *QuoteRepository) GetLatestByPair(ctx context.Context, pair domain.CurrencyPair) (domain.LatestQuote, error) {
@@ -177,31 +193,15 @@ type queryRower interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
-func enqueueOrReuse(ctx context.Context, db queryRower, pair string) (domain.QuoteUpdate, bool, error) {
+func enqueueOrReuse(ctx context.Context, db queryRower, pair string) (uuid.UUID, bool, error) {
 	const query = `
-		INSERT INTO quote_updates (id, currency_pair) VALUES ($1, $2)
+		INSERT INTO quote_updates (id, currency_pair) VALUES (uuidv7(), $1)
 		ON CONFLICT (currency_pair) WHERE status IN ('pending', 'processing') DO SELECT
-		RETURNING ` + quoteUpdateColumns
-
-	id, err := uuid.NewV7()
-	if err != nil {
-		return domain.QuoteUpdate{}, false, fmt.Errorf("generate update ID: %w", err)
+		RETURNING id, OLD.id IS NULL`
+	var id uuid.UUID
+	var created bool
+	if err := db.QueryRow(ctx, query, pair).Scan(&id, &created); err != nil {
+		return uuid.Nil, false, fmt.Errorf("enqueue quote update: %w", err)
 	}
-	update, err := scanQuoteUpdate("enqueue quote update", db.QueryRow(ctx, query, id, pair))
-	// DO SELECT returns the existing job on conflict. Only a new job has our generated ID.
-	return update, err == nil && update.ID == id, err
-}
-
-func scanQuoteUpdate(op string, row pgx.Row) (domain.QuoteUpdate, error) {
-	var u domain.QuoteUpdate
-	var pair string
-	err := row.Scan(&u.ID, &pair, &u.Status, &u.Price, &u.FetchedAt, &u.CreatedAt)
-	if err != nil {
-		return domain.QuoteUpdate{}, fmt.Errorf("%s: %w", op, err)
-	}
-	u.CurrencyPair, err = domain.ParseCurrencyPair(pair)
-	if err != nil {
-		return domain.QuoteUpdate{}, fmt.Errorf("%s: parse currency pair %q: %w", op, pair, err)
-	}
-	return u, nil
+	return id, created, nil
 }

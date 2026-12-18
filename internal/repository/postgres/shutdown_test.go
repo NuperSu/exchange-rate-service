@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"exchange-rate-service/internal/config"
-	"exchange-rate-service/internal/service"
 	httptransport "exchange-rate-service/internal/transport/http"
 )
 
@@ -31,8 +30,7 @@ func TestIntegrationBlockedEnqueue(t *testing.T) {
 			lock := lockTable(t, ctx, pool, "quote_updates")
 			listener, err := net.Listen("tcp", "127.0.0.1:0")
 			require.NoError(t, err)
-			svc := service.NewQuoteService(repo, []string{"EUR", "MXN"}, nil)
-			router := httptransport.NewRouter(svc, pool, nil)
+			router := httptransport.NewRouter(repo, []string{"EUR", "MXN"}, nil, pool, nil)
 			cfg := config.Config{HTTPRequestTimeout: tc.requestTimeout, ShutdownTimeout: 100 * time.Millisecond}
 			serverCtx, stop := context.WithCancel(ctx)
 			defer stop()

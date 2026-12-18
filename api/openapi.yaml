@@ -9,6 +9,7 @@ info:
     Prices are decimal strings representing the midpoint of the AwesomeAPI bid and ask.
     For `EUR/MXN`, the price is the number of Mexican pesos per euro.
     Use the `X-Request-ID` response header to find a request in the server logs.
+    JSON responses include `Cache-Control: no-store` so polling does not reuse stale state.
 tags:
   - name: Quotes
     description: Request a refresh or look up a rate
@@ -25,7 +26,8 @@ paths:
         The service returns an ID without waiting for AwesomeAPI.
 
         Requests with a new key or no key share any pending or processing update
-        for the pair. Reusing a key returns the original update for that pair.
+        for the pair. Reusing a key returns the original ID for that pair. The pair must still be supported;
+        GET by ID can read historical updates after the allowlist changes.
       parameters:
         - name: Idempotency-Key
           in: header
@@ -48,7 +50,7 @@ paths:
               $ref: '#/components/schemas/CreateQuoteUpdateRequest'
       responses:
         '202':
-          description: A new or existing update and its current status.
+          description: The ID of the accepted or previously accepted update. Poll Location for its status.
           headers:
             Location:
               description: Path to poll for the new or existing update.
@@ -61,12 +63,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/QuoteUpdateResponse'
+                $ref: '#/components/schemas/QuoteUpdateAccepted'
               example:
                 id: 0195a1b2-7c8d-7000-8000-000000000001
-                currency_pair: EUR/MXN
-                status: pending
-                created_at: '2026-12-12T00:00:00Z'
         '400':
           description: Invalid JSON body, currency pair or idempotency key
           headers:
@@ -372,7 +371,7 @@ components:
     FetchedAt:
       type: string
       format: date-time
-      description: UTC time when PostgreSQL recorded the successful update, including fractional seconds when available.
+      description: UTC time when PostgreSQL recorded the successful update, not the provider observation time.
       examples: ['2026-12-12T00:00:01.123456Z']
 
     CreateQuoteUpdateRequest:
@@ -382,6 +381,16 @@ components:
       properties:
         currency_pair:
           $ref: '#/components/schemas/CurrencyPairInput'
+
+    QuoteUpdateAccepted:
+      type: object
+      additionalProperties: false
+      required: [id]
+      properties:
+        id:
+          type: string
+          format: uuid
+          examples: [0195a1b2-7c8d-7000-8000-000000000001]
 
     QuoteUpdateResponse:
       type: object

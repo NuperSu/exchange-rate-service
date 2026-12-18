@@ -21,7 +21,7 @@ type QuoteUpdate struct {
 	ID           uuid.UUID
 	CurrencyPair CurrencyPair
 	Status       UpdateStatus
-	Price        *decimal.Decimal
+	Price        *string
 	FetchedAt    *time.Time
 	CreatedAt    time.Time
 }
@@ -36,7 +36,7 @@ type ClaimedJob struct {
 type LatestQuote struct {
 	UpdateID     uuid.UUID
 	CurrencyPair CurrencyPair
-	Price        decimal.Decimal
+	Price        string
 	FetchedAt    time.Time
 }
 

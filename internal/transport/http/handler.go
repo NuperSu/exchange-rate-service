@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"log/slog"
 	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -18,15 +22,16 @@ import (
 )
 
 const (
-	maxRequestBodyBytes = 64 << 10 // 64 KiB
-	idempotencyHeader   = "Idempotency-Key"
-	readyCheckTimeout   = 3 * time.Second
+	maxRequestBodyBytes  = 64 << 10 // 64 KiB
+	idempotencyHeader    = "Idempotency-Key"
+	maxIdempotencyKeyLen = 128
+	readyCheckTimeout    = 3 * time.Second
 )
 
-type QuoteService interface {
-	RequestUpdate(ctx context.Context, rawPair, rawIdempotencyKey string) (domain.QuoteUpdate, error)
+type QuoteStore interface {
+	EnqueueUpdate(ctx context.Context, pair domain.CurrencyPair, key string) (uuid.UUID, bool, error)
 	GetUpdateByID(ctx context.Context, id uuid.UUID) (domain.QuoteUpdate, error)
-	GetLatestQuote(ctx context.Context, rawPair string) (domain.LatestQuote, error)
+	GetLatestByPair(ctx context.Context, pair domain.CurrencyPair) (domain.LatestQuote, error)
 }
 
 type ReadinessChecker interface {
@@ -34,9 +39,11 @@ type ReadinessChecker interface {
 }
 
 type handler struct {
-	svc    QuoteService
-	ready  ReadinessChecker
-	logger *slog.Logger
+	store     QuoteStore
+	supported []string
+	notify    func()
+	ready     ReadinessChecker
+	logger    *slog.Logger
 }
 
 type quoteUpdateResponse struct {
@@ -89,8 +96,28 @@ func (h *handler) createQuoteUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	update, err := h.svc.RequestUpdate(r.Context(), req.CurrencyPair, r.Header.Get(idempotencyHeader))
-	h.writeUpdate(w, http.StatusAccepted, update, err)
+	pair, err := domain.ParseSupportedPair(req.CurrencyPair, h.supported)
+	if err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+	key, err := sanitizeIdempotencyKey(r.Header.Get(idempotencyHeader))
+	if err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+
+	updateID, created, err := h.store.EnqueueUpdate(r.Context(), pair, key)
+	if err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+	if created && h.notify != nil {
+		h.notify()
+	}
+	id := updateID.String()
+	w.Header().Set("Location", updatesPath+"/"+id)
+	h.writeJSON(w, http.StatusAccepted, map[string]string{"id": id})
 }
 
 func (h *handler) getQuoteByID(w http.ResponseWriter, r *http.Request) {
@@ -102,11 +129,7 @@ func (h *handler) getQuoteByID(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	update, err := h.svc.GetUpdateByID(r.Context(), id)
-	h.writeUpdate(w, http.StatusOK, update, err)
-}
-
-func (h *handler) writeUpdate(w http.ResponseWriter, status int, u domain.QuoteUpdate, err error) {
+	u, err := h.store.GetUpdateByID(r.Context(), id)
 	if err != nil {
 		h.handleDomainError(w, err)
 		return
@@ -118,7 +141,7 @@ func (h *handler) writeUpdate(w http.ResponseWriter, status int, u domain.QuoteU
 		CreatedAt:    u.CreatedAt.UTC().Format(time.RFC3339Nano),
 	}
 	if u.Price != nil {
-		resp.Price = domain.FormatPrice(*u.Price)
+		resp.Price = *u.Price
 	}
 	if u.FetchedAt != nil {
 		resp.FetchedAt = u.FetchedAt.UTC().Format(time.RFC3339Nano)
@@ -126,14 +149,15 @@ func (h *handler) writeUpdate(w http.ResponseWriter, status int, u domain.QuoteU
 	if u.Status == domain.StatusFailed {
 		resp.Error = "quote update failed"
 	}
-	if status == http.StatusAccepted {
-		w.Header().Set("Location", updatesPath+"/"+resp.ID)
-	}
-	h.writeJSON(w, status, resp)
+	h.writeJSON(w, http.StatusOK, resp)
 }
 
 func (h *handler) getLatestQuote(w http.ResponseWriter, r *http.Request) {
-	query := r.URL.Query()
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		h.writeError(w, http.StatusBadRequest, "INVALID_CURRENCY_PAIR", "query parameters must be valid URL-encoded values")
+		return
+	}
 	if len(query["pair"]) > 1 {
 		h.writeError(w, http.StatusBadRequest, "INVALID_CURRENCY_PAIR", "query parameter 'pair' must be provided once")
 		return
@@ -144,7 +168,12 @@ func (h *handler) getLatestQuote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	latest, err := h.svc.GetLatestQuote(r.Context(), rawPair)
+	pair, err := domain.ParseSupportedPair(rawPair, h.supported)
+	if err != nil {
+		h.handleDomainError(w, err)
+		return
+	}
+	latest, err := h.store.GetLatestByPair(r.Context(), pair)
 	if err != nil {
 		h.handleDomainError(w, err)
 		return
@@ -153,7 +182,7 @@ func (h *handler) getLatestQuote(w http.ResponseWriter, r *http.Request) {
 	h.writeJSON(w, http.StatusOK, latestQuoteResponse{
 		ID:           latest.UpdateID.String(),
 		CurrencyPair: latest.CurrencyPair.String(),
-		Price:        domain.FormatPrice(latest.Price),
+		Price:        latest.Price,
 		FetchedAt:    latest.FetchedAt.UTC().Format(time.RFC3339Nano),
 	})
 }
@@ -203,9 +232,23 @@ func (h *handler) writeError(w http.ResponseWriter, status int, code, message st
 }
 
 func (h *handler) writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	if err := json.MarshalWrite(w, payload); err != nil {
 		h.logger.Error("failed to encode json response", "error", err)
 	}
+}
+
+func sanitizeIdempotencyKey(raw string) (string, error) {
+	key := strings.TrimSpace(raw)
+	switch {
+	case !utf8.ValidString(raw):
+		return "", fmt.Errorf("%w: value must be valid UTF-8", domain.ErrInvalidIdempotencyKey)
+	case len(key) > maxIdempotencyKeyLen:
+		return "", fmt.Errorf("%w: length exceeds %d bytes", domain.ErrInvalidIdempotencyKey, maxIdempotencyKeyLen)
+	case strings.ContainsFunc(key, unicode.IsControl):
+		return "", fmt.Errorf("%w: control characters are not allowed", domain.ErrInvalidIdempotencyKey)
+	}
+	return key, nil
 }
