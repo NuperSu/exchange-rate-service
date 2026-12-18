@@ -425,6 +425,25 @@ components:
           type: string
           format: date-time
           examples: ['2026-12-12T00:00:00Z']
+      oneOf:
+        - properties:
+            status: {const: completed}
+          required: [price, updated_at]
+          not: {required: [error]}
+        - properties:
+            status: {const: failed}
+          required: [error]
+          not:
+            anyOf:
+              - required: [price]
+              - required: [updated_at]
+        - properties:
+            status: {enum: [pending, processing]}
+          not:
+            anyOf:
+              - required: [price]
+              - required: [updated_at]
+              - required: [error]
 
     LatestQuoteResponse:
       type: object

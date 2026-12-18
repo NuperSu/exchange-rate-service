@@ -12,7 +12,7 @@ docker compose up --build
 
 Compose starts PostgreSQL 19 and the API on `http://localhost:8080`. On the first run, Goose creates the tables in an empty database. If several instances start together, a PostgreSQL advisory lock lets one run migrations at a time.
 
-The service works without an API key, though AwesomeAPI caches unauthenticated quotes. For authenticated requests, set `AWESOMEAPI_KEY` in your local `.env` file before starting Compose, or export it when running the binary directly. The client sends the key in the [`x-api-key` header](https://docs.awesomeapi.com.br/instrucoes-api-key).
+The service works without an API key, though AwesomeAPI caches unauthenticated quotes. For authenticated requests, set `AWESOMEAPI_KEY` in your local `.env` file before starting Compose, or export it when running the binary directly. The client sends the key in the [`x-api-key` header](https://docs.awesomeapi.com.br/instrucoes-api-key). Use HTTPS with a real key; plain HTTP is intended for local test providers.
 
 Try the API in [Swagger UI](http://localhost:8080/docs) (loads assets from unpkg) or inspect the embedded [OpenAPI spec](api/openapi.yaml) at `/openapi.yaml`. `make docker-down` stops the stack and keeps the database. `make docker-reset` deletes the database volume.
 
@@ -144,7 +144,7 @@ make build
 ./bin/exchange-rate-service
 ```
 
-Compose reads `.env` and passes `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB` to pgx separately, so URI-escaping credentials is not needed. It publishes PostgreSQL on `127.0.0.1:5432` and the API on port `8080` (`POSTGRES_PORT` and `HTTP_PORT` override the host ports). The native binary reads environment variables directly from your shell.
+Compose reads `.env` and passes `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB` to pgx separately, so URI-escaping credentials is not needed. It publishes PostgreSQL on `127.0.0.1:5432` and the API on port `8080` (`POSTGRES_PORT` and `HTTP_PORT` override the host ports). The native binary reads environment variables directly from your shell. The API has no authentication and Compose publishes it on all host interfaces by default. Use a firewall or a local-only port mapping for an internal deployment.
 
 See [`.env.example`](.env.example) for the full list of variables and defaults. The settings you are most likely to change are listed below.
 
@@ -163,7 +163,7 @@ See [`.env.example`](.env.example) for the full list of variables and defaults. 
 
 Startup validates three timeout relationships:
 
-- `HTTP_REQUEST_TIMEOUT < HTTP_WRITE_TIMEOUT` so the server can still return `503` if a body read or database wait times out (`ReadTimeout` is capped at `min(HTTP_READ_TIMEOUT, HTTP_REQUEST_TIMEOUT)`).
+- `HTTP_REQUEST_TIMEOUT < HTTP_WRITE_TIMEOUT` leaves time to write `503` for a body read or database timeout handled by an endpoint. A timeout before headers arrive can instead close the connection. `ReadTimeout` is capped at `min(HTTP_READ_TIMEOUT, HTTP_REQUEST_TIMEOUT)`.
 - `WORKER_LEASE_DURATION > AWESOMEAPI_TIMEOUT + 5s` to leave room for database writes after an upstream timeout.
 - `SHUTDOWN_TIMEOUT >= 5s` to cover the five-second worker persistence window during graceful shutdown.
 

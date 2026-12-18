@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -16,7 +17,8 @@ import (
 func NewPool(ctx context.Context, databaseURL string, maxConns, minConns int32) (*pgxpool.Pool, error) {
 	poolCfg, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
-		return nil, fmt.Errorf("parse database url: %w", err)
+		// pgx may include parts of a malformed DSN in its parsing error.
+		return nil, errors.New("invalid DATABASE_URL: use a PostgreSQL URI or a pgx connection string")
 	}
 
 	poolCfg.MaxConns = maxConns
